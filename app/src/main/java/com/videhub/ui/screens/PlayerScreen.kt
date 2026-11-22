@@ -2807,6 +2807,19 @@ fun VideoPlayerContainer(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     IconButton(
+                        onClick = onToggleMusicMode,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("player_music_mode_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MusicNote,
+                            contentDescription = "Music Mode",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(
                         onClick = onCaptionsRequested,
                         modifier = Modifier.size(40.dp)
                     ) {

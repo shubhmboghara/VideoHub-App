@@ -173,12 +173,6 @@ fun PlayerScreenActions(
         )
 
         ActionChipItem(
-            label = "Music Mode",
-            icon = Icons.Default.Audiotrack,
-            onClick = onToggleMusicMode
-        )
-
-        ActionChipItem(
             label = if (isRadioActive) "Radio: On" else "Song Radio",
             icon = Icons.AutoMirrored.Filled.PlaylistAdd,
             isActive = isRadioActive,
