@@ -2804,39 +2804,55 @@ fun VideoPlayerContainer(
                 Row(
                     modifier = Modifier.align(Alignment.CenterEnd),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     IconButton(
-                        onClick = onToggleMusicMode,
+                        onClick = onShowSettingsSheet,
                         modifier = Modifier
-                            .size(40.dp)
-                            .testTag("player_music_mode_button")
+                            .size(44.dp)
+                            .testTag("player_settings_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.MusicNote,
-                            contentDescription = "Music Mode",
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Settings",
                             tint = Color.White,
                             modifier = Modifier.size(22.dp)
                         )
                     }
                     IconButton(
                         onClick = onCaptionsRequested,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("player_captions_button")
                     ) {
-                        Icon(
-                            imageVector = if (showCaptions) Icons.Default.ClosedCaption else Icons.Outlined.ClosedCaption,
-                            contentDescription = "Captions",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (showCaptions) Icons.Default.ClosedCaption else Icons.Outlined.ClosedCaption,
+                                contentDescription = "Captions",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (showCaptions) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .offset(y = 3.dp)
+                                        .width(14.dp)
+                                        .height(2.dp)
+                                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(1.dp))
+                                )
+                            }
+                        }
                     }
                     IconButton(
-                        onClick = onShowSettingsSheet,
-                        modifier = Modifier.size(40.dp)
+                        onClick = onToggleMusicMode,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("player_music_mode_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Settings",
+                            imageVector = Icons.Default.MusicNote,
+                            contentDescription = "Music Mode",
                             tint = Color.White,
                             modifier = Modifier.size(22.dp)
                         )
