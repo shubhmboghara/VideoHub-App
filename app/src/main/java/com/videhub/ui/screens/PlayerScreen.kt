@@ -739,20 +739,31 @@ fun PlayerScreen(
         }
     }
 
+    val currentConfig = LocalConfiguration.current
+    val isCurrentlyLandscape = currentConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isCurrentlyPortrait = currentConfig.orientation != Configuration.ORIENTATION_LANDSCAPE
+
     var lastFullscreenToggleMs by remember { mutableLongStateOf(0L) }
+    var forcePortraitAfterExit by remember { mutableStateOf(false) }
+    var lastPhysicalState by remember { mutableStateOf("UNKNOWN") }
 
     fun setFullscreen(enable: Boolean) {
         if (enable && isMusicMode) return
         lastFullscreenToggleMs = android.os.SystemClock.uptimeMillis()
         if (enable) {
+            forcePortraitAfterExit = false
             onEnterFullscreen()
         } else {
+            if (isCurrentlyLandscape) {
+                forcePortraitAfterExit = true
+            }
             onExitFullscreen()
         }
     }
 
     fun switchToMusicMode() {
-        if (isFullscreen) {
+        forcePortraitAfterExit = false
+        if (isFullscreen || isCurrentlyLandscape) {
             onExitFullscreen()
         }
         isMusicMode = true
@@ -764,11 +775,15 @@ fun PlayerScreen(
         }
     }
 
-    val currentConfig = LocalConfiguration.current
-    val isCurrentlyLandscape = currentConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val isCurrentlyPortrait = currentConfig.orientation != Configuration.ORIENTATION_LANDSCAPE
-
-    LaunchedEffect(isFullscreen, isMusicMode, isMiniplayer, isLandscapeVideoOrPortrait) {
+    LaunchedEffect(
+        isFullscreen,
+        isMusicMode,
+        isMiniplayer,
+        isLandscapeVideoOrPortrait,
+        forcePortraitAfterExit,
+        isPipActiveState
+    ) {
+        if (isPipActiveState) return@LaunchedEffect
         activity?.let { act ->
             act.requestedOrientation = when {
                 isMiniplayer -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -778,7 +793,18 @@ fun PlayerScreen(
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 }
                 isMusicMode -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                forcePortraitAfterExit -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    // Release temporary portrait lock once back in portrait and device isn't being held sideways
+    LaunchedEffect(forcePortraitAfterExit, isCurrentlyPortrait) {
+        if (forcePortraitAfterExit && isCurrentlyPortrait) {
+            delay(1200L)
+            if (lastPhysicalState != "LANDSCAPE") {
+                forcePortraitAfterExit = false
             }
         }
     }
@@ -810,7 +836,6 @@ fun PlayerScreen(
     val currentIsMusicModeForSensor by rememberUpdatedState(isMusicMode)
     val currentIsFullscreenForSensor by rememberUpdatedState(isFullscreen)
     val currentIsPortraitVideoForSensor by rememberUpdatedState(isLandscapeVideoOrPortrait)
-    var lastPhysicalState by remember { mutableStateOf("UNKNOWN") }
     DisposableEffect(context) {
         val listener = object : android.view.OrientationEventListener(context) {
             override fun onOrientationChanged(orientation: Int) {
@@ -826,6 +851,9 @@ fun PlayerScreen(
                 val previousPhysicalState = lastPhysicalState
                 if (newPhysicalState != previousPhysicalState) {
                     lastPhysicalState = newPhysicalState
+                    if (newPhysicalState == "PORTRAIT") {
+                        forcePortraitAfterExit = false
+                    }
                     // Only respond to real physical transitions (never initial UNKNOWN -> state)
                     // and respect a cooldown after explicit gesture/button fullscreen toggles.
                     val elapsedSinceToggle = android.os.SystemClock.uptimeMillis() - lastFullscreenToggleMs
@@ -1496,8 +1524,8 @@ fun PlayerScreen(
         enabled = playerWindowState == PlayerWindowState.FULLSCREEN ||
             playerWindowState == PlayerWindowState.WATCH_PAGE
     ) {
-        if (playerWindowState == PlayerWindowState.FULLSCREEN) {
-            onExitFullscreen()
+        if (playerWindowState == PlayerWindowState.FULLSCREEN || isCurrentlyLandscape) {
+            setFullscreen(false)
         } else {
             onCollapseToMiniplayer()
         }
@@ -1662,12 +1690,40 @@ fun PlayerScreen(
             }
         }
 
-        LaunchedEffect(playerWindowState) {
-            transitionController.syncCollapseTarget(playerWindowState == PlayerWindowState.MINIPLAYER)
+        LaunchedEffect(playerWindowState, isPipActiveState) {
+            if (isPipActiveState) {
+                isMiniDragging = false
+                isDismissingMini = false
+                transitionController.snapToPipFullscreen()
+            } else {
+                transitionController.syncCollapseTarget(playerWindowState == PlayerWindowState.MINIPLAYER)
+            }
         }
 
-        LaunchedEffect(effectiveFullscreen) {
-            transitionController.syncFullscreenTarget(effectiveFullscreen)
+        LaunchedEffect(
+            effectiveFullscreen,
+            isPipActiveState,
+            isCurrentlyLandscape,
+            forcePortraitAfterExit,
+            transitionController.isDraggingFullscreen,
+            transitionController.fullscreenAnimatable.isRunning
+        ) {
+            if (isPipActiveState) {
+                transitionController.snapToPipFullscreen()
+            } else if (!transitionController.isDraggingFullscreen) {
+                val target = if (effectiveFullscreen) 1f else 0f
+                val current = transitionController.fullscreenAnimatable.value
+                if (abs(current - target) > 0.01f) {
+                    if (effectiveFullscreen && !isFullscreen && forcePortraitAfterExit && isCurrentlyLandscape) {
+                        // Allow Android a short window to finish rotating from landscape to portrait;
+                        // if the container stays in landscape (e.g. split-screen/tablet), recover cleanly to 1f.
+                        delay(450L)
+                    }
+                    if (!transitionController.isDraggingFullscreen) {
+                        transitionController.syncFullscreenTarget(effectiveFullscreen)
+                    }
+                }
+            }
         }
 
         LaunchedEffect(transitionController) {
@@ -1706,6 +1762,7 @@ fun PlayerScreen(
         val currentWindowStateForDerived by rememberUpdatedState(playerWindowState)
         val currentIsPipForDerived by rememberUpdatedState(isPipActiveState)
         val currentIsMusicForDerived by rememberUpdatedState(isMusicMode)
+        val currentIsLandscapeForDerived by rememberUpdatedState(isCurrentlyLandscape)
 
         val isSettledMiniplayer by remember {
             derivedStateOf {
@@ -1717,8 +1774,9 @@ fun PlayerScreen(
         }
         val isMiniplayerInteractive by remember {
             derivedStateOf {
-                (currentWindowStateForDerived == PlayerWindowState.MINIPLAYER ||
-                    transitionController.currentCollapseProgress >= 0.95f) &&
+                !currentIsPipForDerived &&
+                    (currentWindowStateForDerived == PlayerWindowState.MINIPLAYER ||
+                        transitionController.currentCollapseProgress >= 0.95f) &&
                     !transitionController.isDraggingCollapse &&
                     transitionController.currentFullscreenProgress < 0.05f
             }
@@ -1727,12 +1785,14 @@ fun PlayerScreen(
             derivedStateOf {
                 !isSettledMiniplayer &&
                     !currentIsPipForDerived &&
+                    !currentIsLandscapeForDerived &&
                     !(currentWindowStateForDerived == PlayerWindowState.MINIPLAYER && !transitionController.isDraggingCollapse)
             }
         }
         val showDetailsSheet by remember {
             derivedStateOf {
-                !currentIsMusicForDerived &&
+                !currentIsPipForDerived &&
+                    !currentIsMusicForDerived &&
                     !isSettledMiniplayer &&
                     (transitionController.isDraggingCollapse || transitionController.currentCollapseProgress < 0.98f) &&
                     transitionController.currentFullscreenProgress < 0.98f
@@ -1740,9 +1800,10 @@ fun PlayerScreen(
         }
         val showMiniChrome by remember {
             derivedStateOf {
-                (isSettledMiniplayer ||
-                    currentWindowStateForDerived == PlayerWindowState.MINIPLAYER ||
-                    transitionController.currentCollapseProgress > 0.52f) &&
+                !currentIsPipForDerived &&
+                    (isSettledMiniplayer ||
+                        currentWindowStateForDerived == PlayerWindowState.MINIPLAYER ||
+                        transitionController.currentCollapseProgress > 0.52f) &&
                     transitionController.currentFullscreenProgress < 0.95f
             }
         }
@@ -1780,7 +1841,7 @@ fun PlayerScreen(
 
         fun startFullscreenDrag() {
             if (!isMusicMode && !isSettledMiniplayer && !isPipActiveState) {
-                transitionController.startFullscreenDrag(currentlyFullscreen = isFullscreen)
+                transitionController.startFullscreenDrag(currentlyFullscreen = effectiveFullscreen)
             }
         }
 
@@ -1804,7 +1865,7 @@ fun PlayerScreen(
         }
 
         fun cancelFullscreenDrag() {
-            transitionController.cancelFullscreenDrag(currentlyFullscreen = isFullscreen)
+            transitionController.cancelFullscreenDrag(currentlyFullscreen = effectiveFullscreen)
         }
 
         val detailsNestedScroll = remember(collapseDistancePx, effectiveFullscreen, isMusicMode, isSettledMiniplayer) {
@@ -1837,6 +1898,26 @@ fun PlayerScreen(
                     return Velocity.Zero
                 }
             }
+        }
+
+        // ── 0. Opaque Fullscreen / PiP Black Backing (prevents underlying app screens from ever bleeding through) ──
+        if (isPipActiveState || effectiveFullscreen || transitionController.currentFullscreenProgress > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = if (isPipActiveState || isCurrentlyLandscape) {
+                            1f
+                        } else {
+                            com.videhub.PlayerTransitionMath.smoothStep(
+                                0f,
+                                0.35f,
+                                transitionController.currentFullscreenProgress
+                            )
+                        }
+                    }
+                    .background(Color.Black)
+            )
         }
 
         // ── 1. Watch Page Background & Details Sheet (Unmounted when settled in Miniplayer so background screens stay interactive) ──
@@ -2275,7 +2356,8 @@ fun PlayerScreen(
                     val frame = transitionController.computeCurrentFrame(
                         boundsHolder.bounds,
                         detailsSlidePx,
-                        isSettledMiniplayer
+                        isSettledMiniplayer,
+                        isPipActive = isPipActiveState
                     )
                     IntOffset(frame.x.roundToInt(), frame.y.roundToInt())
                 }
@@ -2283,7 +2365,8 @@ fun PlayerScreen(
                     val frame = transitionController.computeCurrentFrame(
                         boundsHolder.bounds,
                         detailsSlidePx,
-                        isSettledMiniplayer
+                        isSettledMiniplayer,
+                        isPipActive = isPipActiveState
                     )
                     val w = frame.width.roundToInt().coerceAtLeast(1)
                     val h = frame.height.roundToInt().coerceAtLeast(1)
@@ -2298,16 +2381,26 @@ fun PlayerScreen(
                     val frame = transitionController.computeCurrentFrame(
                         boundsHolder.bounds,
                         detailsSlidePx,
-                        isSettledMiniplayer
+                        isSettledMiniplayer,
+                        isPipActive = isPipActiveState
                     )
-                    val cornerPx = frame.cornerRadiusDp.dp.toPx()
-                    shape = RoundedCornerShape(cornerPx)
-                    clip = cornerPx > 0.5f
-                    shadowElevation = frame.elevationDp.dp.toPx()
-                    val dismissScale = lerp(1f, 0.90f, dragDismissProgress)
-                    scaleX = dismissScale
-                    scaleY = dismissScale
-                    alpha = (miniDismissAlpha.value * lerp(1f, 0.30f, dragDismissProgress)).coerceIn(0f, 1f)
+                    if (isPipActiveState) {
+                        shape = RoundedCornerShape(0f)
+                        clip = false
+                        shadowElevation = 0f
+                        scaleX = 1f
+                        scaleY = 1f
+                        alpha = 1f
+                    } else {
+                        val cornerPx = frame.cornerRadiusDp.dp.toPx()
+                        shape = RoundedCornerShape(cornerPx)
+                        clip = cornerPx > 0.5f
+                        shadowElevation = frame.elevationDp.dp.toPx()
+                        val dismissScale = lerp(1f, 0.90f, dragDismissProgress)
+                        scaleX = dismissScale
+                        scaleY = dismissScale
+                        alpha = (miniDismissAlpha.value * lerp(1f, 0.30f, dragDismissProgress)).coerceIn(0f, 1f)
+                    }
                 }
                 .background(Color.Black)
                 .drawWithContent {
@@ -2315,9 +2408,10 @@ fun PlayerScreen(
                     val frame = transitionController.computeCurrentFrame(
                         boundsHolder.bounds,
                         detailsSlidePx,
-                        isSettledMiniplayer
+                        isSettledMiniplayer,
+                        isPipActive = isPipActiveState
                     )
-                    if (frame.borderAlpha > 0.005f) {
+                    if (!isPipActiveState && frame.borderAlpha > 0.005f) {
                         val cr = CornerRadius(frame.cornerRadiusDp.dp.toPx())
                         drawRoundRect(
                             color = Color.White.copy(alpha = frame.borderAlpha),
@@ -2340,14 +2434,15 @@ fun PlayerScreen(
                 isStreamLoading = isStreamLoading && !isSettledMiniplayer,
                 controlsInteractive = !isSettledMiniplayer && !isPipActiveState,
                 controlsAlphaProvider = {
-                    if (isSettledMiniplayer) 0f
+                    if (isSettledMiniplayer || isPipActiveState) 0f
                     else transitionController.computeCurrentFrame(
                         boundsHolder.bounds,
                         detailsSlidePx,
-                        isSettledMiniplayer
+                        isSettledMiniplayer,
+                        isPipActive = isPipActiveState
                     ).watchControlsAlpha
                 },
-                onToggleFullscreen = { setFullscreen(!isFullscreen) },
+                onToggleFullscreen = { setFullscreen(!effectiveFullscreen) },
                 onEnterFullscreen = { setFullscreen(true) },
                 onExitFullscreen = { setFullscreen(false) },
                 onCollapseDragStart = ::startCollapseDrag,
@@ -2364,7 +2459,7 @@ fun PlayerScreen(
                 offlineCaptions = offlineCaptions,
                 onBack = {
                     transitionController.forceResetDragStates()
-                    if (isFullscreen) {
+                    if (effectiveFullscreen && !isPipActiveState) {
                         setFullscreen(false)
                     } else {
                         onCollapseToMiniplayer()

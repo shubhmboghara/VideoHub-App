@@ -196,8 +196,10 @@ fun ModernPlayerControls(
     val flickMinTravelPx = with(density) { 12.dp.toPx() }
     val topEdgeFullscreenIgnorePx = with(density) { 14.dp.toPx() }
     val topEdgeWatchIgnorePx = with(density) { 8.dp.toPx() }
-    val topEdgeVisibleIgnorePx = with(density) { 54.dp.toPx() }
-    val bottomEdgeVisibleIgnorePx = with(density) { 74.dp.toPx() }
+    val topEdgeVisibleWatchIgnorePx = with(density) { 34.dp.toPx() }
+    val topEdgeVisibleFullscreenIgnorePx = with(density) { 44.dp.toPx() }
+    val bottomEdgeVisibleWatchIgnorePx = with(density) { 38.dp.toPx() }
+    val bottomEdgeVisibleFullscreenIgnorePx = with(density) { 52.dp.toPx() }
     val bottomEdgeHiddenIgnorePx = with(density) { 8.dp.toPx() }
     val edgeBackIgnorePx = with(density) { 16.dp.toPx() }
 
@@ -314,11 +316,16 @@ fun ModernPlayerControls(
                     val touchSlop = viewConfiguration.touchSlop
 
                     val activeTopIgnore = when {
-                        currentIsVisible -> topEdgeVisibleIgnorePx
+                        currentIsVisible && currentIsFullscreen -> topEdgeVisibleFullscreenIgnorePx
+                        currentIsVisible -> topEdgeVisibleWatchIgnorePx
                         currentIsFullscreen -> topEdgeFullscreenIgnorePx
                         else -> topEdgeWatchIgnorePx
                     }
-                    val activeBottomIgnore = if (currentIsVisible) bottomEdgeVisibleIgnorePx else bottomEdgeHiddenIgnorePx
+                    val activeBottomIgnore = when {
+                        currentIsVisible && currentIsFullscreen -> bottomEdgeVisibleFullscreenIgnorePx
+                        currentIsVisible -> bottomEdgeVisibleWatchIgnorePx
+                        else -> bottomEdgeHiddenIgnorePx
+                    }
                     val inSafeVerticalRegion = startY > activeTopIgnore && startY < (viewHeight - activeBottomIgnore)
                     val inSafeHorizontalRegion = startX > edgeBackIgnorePx && startX < (viewWidth - edgeBackIgnorePx)
 
@@ -431,27 +438,32 @@ fun ModernPlayerControls(
                                             event.changes.forEach { it.consume() }
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         } else if (abs(totalWindowPanY) > abs(totalWindowPanX) * 1.1f) {
-                                            event.changes.forEach { it.consume() }
                                             val isDraggingDown = totalWindowPanY > 0f
                                             val isLandscapeShelfSwipe =
                                                 currentIsFullscreen && !currentIsPortrait && !isDraggingDown && currentRelatedVideos.isNotEmpty()
                                             val isDrawerCloseSwipe =
                                                 currentIsFullscreen && showFullscreenRelatedDrawer && isDraggingDown
+                                            val canStartFullscreenDrag =
+                                                (!currentIsFullscreen && !isDraggingDown) ||
+                                                    (currentIsFullscreen && !showFullscreenRelatedDrawer && (isDraggingDown || currentIsPortrait))
 
                                             if (!currentIsFullscreen && isDraggingDown) {
+                                                event.changes.forEach { it.consume() }
                                                 gestureMode = "VERT_COLLAPSE"
                                                 collapseDragStarted = true
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 currentOnCollapseDragStart()
                                                 currentOnCollapseDragDelta(totalWindowPanY)
-                                            } else if (!isLandscapeShelfSwipe && !isDrawerCloseSwipe) {
+                                            } else if (isLandscapeShelfSwipe || isDrawerCloseSwipe) {
+                                                event.changes.forEach { it.consume() }
+                                                gestureMode = "VERT_ACTION"
+                                            } else if (canStartFullscreenDrag) {
+                                                event.changes.forEach { it.consume() }
                                                 gestureMode = "VERT_FS_DRAG"
                                                 fullscreenDragStarted = true
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 currentOnFullscreenDragStart()
                                                 currentOnFullscreenDragDelta(totalWindowPanY)
-                                            } else {
-                                                gestureMode = "VERT_ACTION"
                                             }
                                         }
                                     }

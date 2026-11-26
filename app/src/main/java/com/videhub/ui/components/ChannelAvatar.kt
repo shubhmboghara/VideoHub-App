@@ -72,9 +72,7 @@ fun ChannelAvatarImage(
     contentDescription: String? = if (channelName.isNotBlank()) "$channelName avatar" else "Channel avatar"
 ) {
     val sanitizedDirectUrl = remember(avatarUrl) {
-        avatarUrl?.takeIf {
-            it.isNotBlank() && it != "none" && !AvatarHelper.isVideoThumbnail(it)
-        }
+        AvatarHelper.normalizeAvatarUrl(avatarUrl)
     }
 
     var resolvedUrl by remember(sanitizedDirectUrl, channelUrl) {

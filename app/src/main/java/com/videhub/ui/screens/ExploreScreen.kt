@@ -222,27 +222,107 @@ fun ExploreScreen(
 
             var searchQuery = targetQuery.trim('\'', '"', ' ')
 
-            // Check if query is a YouTube video URL or video ID link
-            val isVideoLink = searchQuery.contains("youtu.be/") ||
-                    searchQuery.contains("youtube.com/watch") ||
-                    searchQuery.contains("youtube.com/shorts/") ||
-                    searchQuery.startsWith("https://youtu") ||
-                    searchQuery.startsWith("http://youtu") ||
-                    searchQuery.startsWith("https://www.youtube") ||
-                    searchQuery.startsWith("https://youtube") ||
+            // Extract raw URL if pasted inside share text (e.g. "Check this out https://youtu.be/...")
+            val urlMatch = Regex("https?://\\S+").find(searchQuery)?.value
+            val candidateLink = urlMatch ?: searchQuery
+
+            val isChannelLink = candidateLink.contains("youtube.com/@", ignoreCase = true) ||
+                    candidateLink.contains("youtube.com/channel/", ignoreCase = true) ||
+                    candidateLink.contains("youtube.com/c/", ignoreCase = true) ||
+                    candidateLink.contains("youtube.com/user/", ignoreCase = true)
+
+            val isPlaylistLink = candidateLink.contains("youtube.com/playlist", ignoreCase = true) &&
+                    candidateLink.contains("list=", ignoreCase = true)
+
+            // Check if query is a YouTube video URL or standalone video ID
+            val isVideoLink = !isChannelLink && !isPlaylistLink && (
+                    candidateLink.contains("youtu.be/", ignoreCase = true) ||
+                    candidateLink.contains("youtube.com/watch", ignoreCase = true) ||
+                    candidateLink.contains("youtube.com/shorts/", ignoreCase = true) ||
+                    candidateLink.contains("youtube.com/live/", ignoreCase = true) ||
+                    candidateLink.startsWith("https://youtu", ignoreCase = true) ||
+                    candidateLink.startsWith("http://youtu", ignoreCase = true) ||
+                    candidateLink.startsWith("https://www.youtube", ignoreCase = true) ||
+                    candidateLink.startsWith("https://m.youtube", ignoreCase = true) ||
+                    candidateLink.startsWith("https://music.youtube", ignoreCase = true) ||
+                    candidateLink.startsWith("https://youtube", ignoreCase = true) ||
                     (searchQuery.length in 10..15 && !searchQuery.contains(" ") && (searchQuery.contains("-") || searchQuery.contains("_")))
+            )
+
+            if (isChannelLink) {
+                try {
+                    val normalizedChannelUrl = if (candidateLink.startsWith("http", ignoreCase = true)) {
+                        candidateLink
+                    } else {
+                        "https://${candidateLink.substring(candidateLink.indexOf("youtube.com/", ignoreCase = true))}"
+                    }
+                    val chInfo = withContext(Dispatchers.IO) {
+                        ExtractorHelper.getChannelInfo(normalizedChannelUrl)
+                    }
+                    val channelItem = ChannelInfoItem(
+                        chInfo.serviceId,
+                        chInfo.url ?: normalizedChannelUrl,
+                        chInfo.name ?: "YouTube Channel"
+                    ).apply {
+                        thumbnails = chInfo.avatars
+                        subscriberCount = chInfo.subscriberCount
+                        description = chInfo.description
+                        isVerified = chInfo.isVerified
+                    }
+                    com.videhub.utils.AvatarHelper.cacheAvatar(
+                        channelItem.url,
+                        com.videhub.utils.AvatarHelper.getBestAvatarUrl(chInfo.avatars)
+                    )
+                    channelResults = listOf(channelItem)
+                    sharedViewModel.exploreVideosCache = channelResults
+                    hasCompletedSearch = true
+                    isSearching = false
+                    isRefreshing = false
+                    return@launch
+                } catch (_: Exception) {
+                    // Fall through to standard search
+                }
+            }
+
+            if (isPlaylistLink) {
+                try {
+                    val normalizedPlaylistUrl = if (candidateLink.startsWith("http", ignoreCase = true)) {
+                        candidateLink
+                    } else {
+                        "https://${candidateLink.substring(candidateLink.indexOf("youtube.com/", ignoreCase = true))}"
+                    }
+                    val plInfo = withContext(Dispatchers.IO) {
+                        ExtractorHelper.getPlaylistInfo(normalizedPlaylistUrl)
+                    }
+                    val playlistItem = PlaylistInfoItem(
+                        plInfo.serviceId,
+                        plInfo.url ?: normalizedPlaylistUrl,
+                        plInfo.name ?: "YouTube Playlist"
+                    ).apply {
+                        thumbnails = plInfo.thumbnails
+                        uploaderName = plInfo.uploaderName
+                        uploaderUrl = plInfo.uploaderUrl
+                        streamCount = plInfo.streamCount
+                    }
+                    playlistResults = listOf(playlistItem)
+                    sharedViewModel.exploreVideosCache = playlistResults
+                    hasCompletedSearch = true
+                    isSearching = false
+                    isRefreshing = false
+                    return@launch
+                } catch (_: Exception) {
+                    // Fall through to standard search
+                }
+            }
 
             if (isVideoLink) {
                 try {
-                    var extractedUrl = searchQuery
-                    if (!extractedUrl.startsWith("http")) {
-                        val httpIdx = extractedUrl.indexOf("http")
-                        if (httpIdx != -1) {
-                            extractedUrl = extractedUrl.substring(httpIdx)
-                        } else if (extractedUrl.contains("youtu.be/")) {
-                            extractedUrl = "https://" + extractedUrl.substring(extractedUrl.indexOf("youtu.be/"))
-                        } else if (extractedUrl.contains("youtube.com/")) {
-                            extractedUrl = "https://" + extractedUrl.substring(extractedUrl.indexOf("youtube.com/"))
+                    var extractedUrl = candidateLink
+                    if (!extractedUrl.startsWith("http", ignoreCase = true)) {
+                        if (extractedUrl.contains("youtu.be/", ignoreCase = true)) {
+                            extractedUrl = "https://" + extractedUrl.substring(extractedUrl.indexOf("youtu.be/", ignoreCase = true))
+                        } else if (extractedUrl.contains("youtube.com/", ignoreCase = true)) {
+                            extractedUrl = "https://" + extractedUrl.substring(extractedUrl.indexOf("youtube.com/", ignoreCase = true))
                         } else if (!extractedUrl.contains("/")) {
                             extractedUrl = "https://www.youtube.com/watch?v=$extractedUrl"
                         }
@@ -251,16 +331,46 @@ fun ExploreScreen(
                     val info = withContext(Dispatchers.IO) {
                         ExtractorHelper.getStreamInfo(extractedUrl)
                     }
+                    val directAvatarUrl = com.videhub.utils.AvatarHelper.getBestAvatarUrl(info.uploaderAvatars)
+                    val resolvedAvatars = if (!directAvatarUrl.isNullOrBlank()) {
+                        com.videhub.utils.AvatarHelper.cacheAvatar(info.uploaderUrl, directAvatarUrl)
+                        info.uploaderAvatars
+                    } else if (!info.uploaderUrl.isNullOrBlank()) {
+                        val fetchedAvatar = withContext(Dispatchers.IO) {
+                            com.videhub.utils.AvatarHelper.resolveRealChannelAvatarCached(info.uploaderUrl)
+                        }
+                        if (!fetchedAvatar.isNullOrBlank()) {
+                            listOf(
+                                org.schabi.newpipe.extractor.Image(
+                                    fetchedAvatar,
+                                    176,
+                                    176,
+                                    org.schabi.newpipe.extractor.Image.ResolutionLevel.UNKNOWN
+                                )
+                            )
+                        } else {
+                            info.uploaderAvatars ?: emptyList()
+                        }
+                    } else {
+                        info.uploaderAvatars ?: emptyList()
+                    }
+
                     val item = StreamInfoItem(
-                        1,
+                        info.serviceId,
                         info.url ?: extractedUrl,
                         info.name ?: "YouTube Video",
-                        org.schabi.newpipe.extractor.stream.StreamType.VIDEO_STREAM
-                    )
-                    item.uploaderName = info.uploaderName ?: "YouTube"
-                    item.thumbnails = info.thumbnails
-                    item.viewCount = info.viewCount
-                    item.duration = info.duration
+                        info.streamType ?: org.schabi.newpipe.extractor.stream.StreamType.VIDEO_STREAM
+                    ).apply {
+                        uploaderName = info.uploaderName ?: "YouTube"
+                        uploaderUrl = info.uploaderUrl
+                        uploaderAvatars = resolvedAvatars
+                        isUploaderVerified = info.isUploaderVerified
+                        thumbnails = info.thumbnails
+                        viewCount = info.viewCount
+                        duration = info.duration
+                        textualUploadDate = info.textualUploadDate
+                        uploadDate = info.uploadDate
+                    }
                     videoResults = listOf(item)
                     sharedViewModel.exploreVideosCache = videoResults
                     hasCompletedSearch = true

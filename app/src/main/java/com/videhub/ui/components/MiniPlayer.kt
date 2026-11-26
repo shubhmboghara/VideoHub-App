@@ -652,6 +652,13 @@ fun MiniPlayerCardChrome(
                     )
 
                     if (hasArtwork && modelData != null) {
+                        val artModel = remember(modelData) {
+                            ImageRequest.Builder(context)
+                                .data(modelData)
+                                .crossfade(true)
+                                .error(android.R.drawable.ic_media_play)
+                                .build()
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
@@ -664,14 +671,42 @@ fun MiniPlayerCardChrome(
                                     scaleY = scaleAnimatable.value
                                 }
                         ) {
+                            // Layer 1: Blurred background fill inside the card for remaining letterbox space
                             AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(modelData)
-                                    .error(android.R.drawable.ic_media_play)
-                                    .build(),
+                                model = artModel,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .blur(
+                                        radius = (18.dp * sizeFactor).coerceIn(14.dp, 26.dp),
+                                        edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded
+                                    )
+                            )
+
+                            // Layer 2: Subtle darkening overlay for crisp contrast
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Black.copy(alpha = 0.15f),
+                                                Color.Black.copy(alpha = 0.25f),
+                                                Color.Black.copy(alpha = 0.35f)
+                                            )
+                                        )
+                                    )
+                            )
+
+                            // Layer 3: Full uncropped thumbnail (100% visible, no cropped edges)
+                            AsyncImage(
+                                model = artModel,
+                                contentDescription = title,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .align(Alignment.Center)
                             )
                         }
                     } else {

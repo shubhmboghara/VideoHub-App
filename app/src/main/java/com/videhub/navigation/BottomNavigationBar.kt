@@ -83,26 +83,16 @@ fun BottomNavigationBar(navController: NavController, currentRoute: String?) {
                 selected = isSelected,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    if (item.route == Screen.Library.route) {
-                        if (currentRoute != Screen.Library.route) {
-                            val popped = try {
-                                navController.popBackStack(Screen.Library.route, inclusive = false)
-                            } catch (_: Exception) {
-                                false
-                            }
-                            if (!popped) {
-                                val startRoute = navController.graph.findStartDestination().route ?: Screen.Home.route
-                                navController.navigate(Screen.Library.route) {
-                                    popUpTo(startRoute) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            }
+                    if (com.videhub.PlayerStateManager.currentState.value == com.videhub.PlayerWindowState.WATCH_PAGE) {
+                        com.videhub.PlayerStateManager.collapseToMiniplayer(isGesture = false)
+                    }
+                    if (currentRoute != item.route) {
+                        val popped = try {
+                            navController.popBackStack(item.route, inclusive = false)
+                        } catch (_: Exception) {
+                            false
                         }
-                    } else {
-                        if (currentRoute != item.route) {
+                        if (!popped) {
                             val startRoute = navController.graph.findStartDestination().route ?: Screen.Home.route
                             navController.navigate(item.route) {
                                 popUpTo(startRoute) {
@@ -112,6 +102,11 @@ fun BottomNavigationBar(navController: NavController, currentRoute: String?) {
                                 if (item.route != Screen.Home.route) {
                                     restoreState = true
                                 }
+                            }
+                            if (navController.currentDestination?.route != item.route) {
+                                try {
+                                    navController.popBackStack(item.route, inclusive = false)
+                                } catch (_: Exception) {}
                             }
                         }
                     }

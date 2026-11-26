@@ -70,8 +70,26 @@ object PlayerTransitionMath {
         fullscreenProgress: Float,
         bounds: PlayerGeometryBounds,
         detailsSlideOffsetPx: Float,
-        isSettledMiniplayer: Boolean
+        isSettledMiniplayer: Boolean,
+        isPipActive: Boolean = false
     ): PlayerSurfaceFrame {
+        if (isPipActive) {
+            return PlayerSurfaceFrame(
+                x = 0f,
+                y = 0f,
+                width = bounds.containerWidth.coerceAtLeast(1f),
+                height = bounds.containerHeight.coerceAtLeast(1f),
+                cornerRadiusDp = 0f,
+                elevationDp = 0f,
+                borderAlpha = 0f,
+                detailsAlpha = 0f,
+                detailsTranslationYPx = 0f,
+                backdropAlpha = 0f,
+                watchControlsAlpha = 0f,
+                miniChromeAlpha = 0f
+            )
+        }
+
         val cp = collapseProgress.coerceIn(0f, 1f)
         val fp = fullscreenProgress.coerceIn(0f, 1f)
 
@@ -219,20 +237,35 @@ class PlayerTransitionController(
     fun computeCurrentFrame(
         bounds: PlayerGeometryBounds,
         detailsSlideOffsetPx: Float,
-        isSettledMiniplayer: Boolean
+        isSettledMiniplayer: Boolean,
+        isPipActive: Boolean = false
     ): PlayerSurfaceFrame {
         return PlayerTransitionMath.computeSurfaceFrame(
             collapseProgress = currentCollapseProgress,
             fullscreenProgress = currentFullscreenProgress,
             bounds = bounds,
             detailsSlideOffsetPx = detailsSlideOffsetPx,
-            isSettledMiniplayer = isSettledMiniplayer
+            isSettledMiniplayer = isSettledMiniplayer,
+            isPipActive = isPipActive
         )
     }
 
     fun forceResetDragStates() {
         isDraggingCollapse = false
         isDraggingFullscreen = false
+    }
+
+    suspend fun snapToPipFullscreen() {
+        collapseJob?.cancel()
+        collapseJob = null
+        fullscreenJob?.cancel()
+        fullscreenJob = null
+        isDraggingCollapse = false
+        isDraggingFullscreen = false
+        activeDragCollapse = 0f
+        activeDragFullscreen = 1f
+        collapseAnimatable.snapTo(0f)
+        fullscreenAnimatable.snapTo(1f)
     }
 
     suspend fun syncCollapseTarget(isMiniplayer: Boolean) {
@@ -502,7 +535,10 @@ fun rememberPlayerTransitionController(
         PlayerTransitionController(
             scope = scope,
             initialCollapse = if (initialWindowState == PlayerWindowState.MINIPLAYER) 1f else 0f,
-            initialFullscreen = if (initialWindowState == PlayerWindowState.FULLSCREEN) 1f else 0f
+            initialFullscreen = if (
+                initialWindowState == PlayerWindowState.FULLSCREEN ||
+                initialWindowState == PlayerWindowState.PICTURE_IN_PICTURE
+            ) 1f else 0f
         )
     }
 }

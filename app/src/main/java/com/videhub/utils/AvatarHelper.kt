@@ -32,13 +32,26 @@ object AvatarHelper {
     }
 
     /**
+     * Normalizes an avatar URL (fixing protocol-relative "//..." URLs) and rejects video thumbnails.
+     */
+    fun normalizeAvatarUrl(url: String?): String? {
+        val trimmed = url?.trim() ?: return null
+        if (trimmed.isBlank() || trimmed.equals("none", ignoreCase = true)) return null
+        val normalized = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+        return normalized.takeIf { !isVideoThumbnail(it) }
+    }
+
+    /**
      * Extracts the best valid channel avatar URL from a list of Image objects,
      * ignoring any items that point to video thumbnails.
      */
     fun getBestAvatarUrl(images: List<Image>?): String? {
         if (images.isNullOrEmpty()) return null
-        val valid = images.filter { it.url != null && !isVideoThumbnail(it.url) }
-        return valid.maxByOrNull { it.height }?.url ?: valid.firstOrNull()?.url
+        val valid = images.mapNotNull { img ->
+            val normalized = normalizeAvatarUrl(img.url) ?: return@mapNotNull null
+            img.height to normalized
+        }
+        return valid.maxByOrNull { it.first }?.second ?: valid.firstOrNull()?.second
     }
 
     private fun normalizeChannelKey(channelIdOrUrl: String): String {
@@ -48,6 +61,17 @@ object AvatarHelper {
             trimmed.startsWith("@") -> "https://www.youtube.com/$trimmed"
             else -> "https://www.youtube.com/channel/$trimmed"
         }
+    }
+
+    /**
+     * Stores a known valid channel avatar URL in the in-memory cache.
+     */
+    fun cacheAvatar(channelIdOrUrl: String?, avatarUrl: String?) {
+        if (channelIdOrUrl.isNullOrBlank()) return
+        val normalizedAvatar = normalizeAvatarUrl(avatarUrl) ?: return
+        val key = normalizeChannelKey(channelIdOrUrl)
+        avatarCache[key] = normalizedAvatar
+        failedAvatarKeys.remove(key)
     }
 
     /**

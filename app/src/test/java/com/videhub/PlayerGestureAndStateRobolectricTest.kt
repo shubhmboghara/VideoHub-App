@@ -411,4 +411,74 @@ class PlayerGestureAndStateRobolectricTest {
         assertTrue(vm.isChannelSubscribed("https://youtube.com/other", channelName = "  marques brownlee "))
         assertFalse(vm.isChannelSubscribed("https://www.youtube.com/channel/UC_unknown", channelName = "Other Channel"))
     }
+
+    @Test
+    fun `PiP active frame always fills container full bleed regardless of stuck drag or collapse progress`() {
+        val landscapePipBounds = PlayerGeometryBounds(
+            watchX = 0f,
+            watchY = 0f,
+            watchWidth = 640f,
+            watchHeight = 360f,
+            miniX = 320f,
+            miniY = 180f,
+            miniWidth = 240f,
+            miniHeight = 135f,
+            containerWidth = 640f,
+            containerHeight = 360f,
+            miniCornerDp = 12f,
+            isLandscapeContainer = true
+        )
+
+        // Even if fullscreenProgress was 0f (would normally render 72% shrink preview) or collapseProgress was 1f,
+        // PiP must render edge-to-edge with 0 corner radius and 0 mini chrome.
+        val fromZeroFp = PlayerTransitionMath.computeSurfaceFrame(
+            collapseProgress = 0f,
+            fullscreenProgress = 0f,
+            bounds = landscapePipBounds,
+            detailsSlideOffsetPx = 60f,
+            isSettledMiniplayer = false,
+            isPipActive = true
+        )
+        assertEquals(0f, fromZeroFp.x, 0.001f)
+        assertEquals(0f, fromZeroFp.y, 0.001f)
+        assertEquals(640f, fromZeroFp.width, 0.001f)
+        assertEquals(360f, fromZeroFp.height, 0.001f)
+        assertEquals(0f, fromZeroFp.cornerRadiusDp, 0.001f)
+        assertEquals(0f, fromZeroFp.miniChromeAlpha, 0.001f)
+        assertEquals(0f, fromZeroFp.backdropAlpha, 0.001f)
+
+        val fromMiniplayer = PlayerTransitionMath.computeSurfaceFrame(
+            collapseProgress = 1f,
+            fullscreenProgress = 0f,
+            bounds = landscapePipBounds,
+            detailsSlideOffsetPx = 60f,
+            isSettledMiniplayer = true,
+            isPipActive = true
+        )
+        assertEquals(0f, fromMiniplayer.x, 0.001f)
+        assertEquals(0f, fromMiniplayer.y, 0.001f)
+        assertEquals(640f, fromMiniplayer.width, 0.001f)
+        assertEquals(360f, fromMiniplayer.height, 0.001f)
+        assertEquals(0f, fromMiniplayer.cornerRadiusDp, 0.001f)
+        assertEquals(0f, fromMiniplayer.miniChromeAlpha, 0.001f)
+    }
+
+    @Test
+    fun `snapToPipFullscreen cancels active drags and snaps controller to full bleed fullscreen`() = kotlinx.coroutines.runBlocking {
+        val controller = PlayerTransitionController(
+            scope = this,
+            initialCollapse = 0.7f,
+            initialFullscreen = 0f
+        )
+        controller.startFullscreenDrag(currentlyFullscreen = true)
+        controller.dragFullscreenBy(deltaY = 120f, dragRangePx = 300f, isPortraitFullscreen = false)
+        assertTrue(controller.isDraggingFullscreen)
+
+        controller.snapToPipFullscreen()
+
+        assertFalse(controller.isDraggingCollapse)
+        assertFalse(controller.isDraggingFullscreen)
+        assertEquals(0f, controller.currentCollapseProgress, 0.001f)
+        assertEquals(1f, controller.currentFullscreenProgress, 0.001f)
+    }
 }
