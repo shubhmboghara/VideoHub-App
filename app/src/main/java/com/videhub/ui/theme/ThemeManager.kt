@@ -4,10 +4,12 @@ import android.content.Context
 import com.videhub.data.SettingsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AppThemeMode {
     SYSTEM,
@@ -26,6 +28,9 @@ enum class AppThemeMode {
 }
 
 object ThemeManager {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val initialized = AtomicBoolean(false)
+
     private val _themeMode = MutableStateFlow(AppThemeMode.SYSTEM)
     val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
 
@@ -35,26 +40,40 @@ object ThemeManager {
     private val _isAmoledMode = MutableStateFlow(false)
     val isAmoledMode: StateFlow<Boolean> = _isAmoledMode.asStateFlow()
 
+    private fun isSystemDark(context: Context): Boolean {
+        val uiMode = context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        return uiMode == android.content.res.Configuration.UI_MODE_NIGHT_YES
+    }
+
+    fun resolveIsDark(mode: AppThemeMode, systemInDark: Boolean): Boolean = when (mode) {
+        AppThemeMode.SYSTEM -> systemInDark
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
+
     fun init(context: Context) {
-        CoroutineScope(Dispatchers.IO).launch {
-            SettingsManager.getThemeMode(context).collect { modeStr ->
+        if (!initialized.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        scope.launch {
+            SettingsManager.getThemeMode(appCtx).collect { modeStr ->
                 val mode = AppThemeMode.fromString(modeStr)
                 _themeMode.value = mode
-                _isDarkMode.value = (mode == AppThemeMode.DARK)
+                _isDarkMode.value = resolveIsDark(mode, isSystemDark(appCtx))
             }
         }
-        CoroutineScope(Dispatchers.IO).launch {
-            SettingsManager.getIsAmoledMode(context).collect { isAmoled ->
+        scope.launch {
+            SettingsManager.getIsAmoledMode(appCtx).collect { isAmoled ->
                 _isAmoledMode.value = isAmoled
             }
         }
     }
 
     fun setThemeMode(context: Context, mode: AppThemeMode) {
+        val appCtx = context.applicationContext
         _themeMode.value = mode
-        _isDarkMode.value = (mode == AppThemeMode.DARK)
-        CoroutineScope(Dispatchers.IO).launch {
-            SettingsManager.setThemeMode(context, mode.name)
+        _isDarkMode.value = resolveIsDark(mode, isSystemDark(appCtx))
+        scope.launch {
+            SettingsManager.setThemeMode(appCtx, mode.name)
         }
     }
 
@@ -63,9 +82,10 @@ object ThemeManager {
     }
 
     fun setAmoledMode(context: Context, isAmoled: Boolean) {
+        val appCtx = context.applicationContext
         _isAmoledMode.value = isAmoled
-        CoroutineScope(Dispatchers.IO).launch {
-            SettingsManager.setIsAmoledMode(context, isAmoled)
+        scope.launch {
+            SettingsManager.setIsAmoledMode(appCtx, isAmoled)
         }
     }
 }

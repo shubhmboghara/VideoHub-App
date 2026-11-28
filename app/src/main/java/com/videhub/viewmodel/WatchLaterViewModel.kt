@@ -106,6 +106,7 @@ class WatchLaterViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(Dispatchers.IO) {
             lastDeletedVideo = video
             val downloadDir = getApplication<Application>().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: getApplication<Application>().filesDir
             if (!video.fileName.startsWith("PENDING_")) {
                 val f = File(downloadDir, video.fileName)
                 if (f.exists()) f.delete()
@@ -120,6 +121,7 @@ class WatchLaterViewModel(application: Application) : AndroidViewModel(applicati
     fun deleteVideoFileOnly(video: DownloadedVideoEntity) {
         viewModelScope.launch(Dispatchers.IO) {
             val downloadDir = getApplication<Application>().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: getApplication<Application>().filesDir
             val f = File(downloadDir, video.fileName)
             if (f.exists()) f.delete()
             val part = File(downloadDir, "${video.fileName}.part")
@@ -153,6 +155,7 @@ class WatchLaterViewModel(application: Application) : AndroidViewModel(applicati
             WatchLaterDownloadWorker.cancel(getApplication())
             val videos = videoDao.getPlaylistVideosSync(WatchLaterSyncManager.WATCH_LATER_ID)
             val downloadDir = getApplication<Application>().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: getApplication<Application>().filesDir
             videos.forEach { v ->
                 val f = File(downloadDir, v.fileName)
                 if (f.exists()) f.delete()

@@ -9,10 +9,26 @@ import java.util.concurrent.ConcurrentHashMap
 
 object AvatarHelper {
 
+    private const val MAX_CACHE_SIZE = 500
     private val avatarCache = ConcurrentHashMap<String, String>()
     private val failedAvatarKeys = ConcurrentHashMap<String, Boolean>()
     private val inFlightRequests = ConcurrentHashMap<String, CompletableDeferred<String?>>()
     private val resolveSemaphore = Semaphore(4)
+
+    private fun putCachedAvatar(key: String, url: String) {
+        if (avatarCache.size >= MAX_CACHE_SIZE) {
+            avatarCache.clear()
+        }
+        avatarCache[key] = url
+        failedAvatarKeys.remove(key)
+    }
+
+    private fun markAvatarFailed(key: String) {
+        if (failedAvatarKeys.size >= MAX_CACHE_SIZE) {
+            failedAvatarKeys.clear()
+        }
+        failedAvatarKeys[key] = true
+    }
 
     /**
      * Checks if the given image URL is a video thumbnail rather than a channel avatar (DP).
@@ -70,8 +86,7 @@ object AvatarHelper {
         if (channelIdOrUrl.isNullOrBlank()) return
         val normalizedAvatar = normalizeAvatarUrl(avatarUrl) ?: return
         val key = normalizeChannelKey(channelIdOrUrl)
-        avatarCache[key] = normalizedAvatar
-        failedAvatarKeys.remove(key)
+        putCachedAvatar(key, normalizedAvatar)
     }
 
     /**
@@ -121,10 +136,9 @@ object AvatarHelper {
                 getBestAvatarUrl(info.avatars)?.takeIf { it.isNotBlank() && !isVideoThumbnail(it) }
             }
             if (resolved != null) {
-                avatarCache[key] = resolved
-                failedAvatarKeys.remove(key)
+                putCachedAvatar(key, resolved)
             } else {
-                failedAvatarKeys[key] = true
+                markAvatarFailed(key)
             }
             deferred.complete(resolved)
             resolved
@@ -132,7 +146,7 @@ object AvatarHelper {
             deferred.cancel(e)
             throw e
         } catch (_: Exception) {
-            failedAvatarKeys[key] = true
+            markAvatarFailed(key)
             deferred.complete(null)
             null
         } finally {

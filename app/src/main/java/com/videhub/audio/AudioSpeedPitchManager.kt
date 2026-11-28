@@ -33,15 +33,20 @@ object AudioSpeedPitchManager {
     val currentPreset = _currentPreset.asStateFlow()
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var initJob: Job? = null
 
     fun init(context: Context, player: Player?) {
-        scope.launch {
-            context.dataStore.data.collect { prefs ->
-                val s = prefs[SPEED_KEY] ?: 1.0f
-                val p = prefs[PITCH_KEY] ?: 1.0f
+        val appCtx = context.applicationContext
+        initJob?.cancel()
+        initJob = scope.launch {
+            appCtx.dataStore.data.collect { prefs ->
+                val s = (prefs[SPEED_KEY] ?: 1.0f).coerceIn(0.25f, 2.5f)
+                val p = (prefs[PITCH_KEY] ?: 1.0f).coerceIn(0.25f, 2.5f)
                 _speed.value = s
                 _pitch.value = p
-                player?.playbackParameters = PlaybackParameters(s, p)
+                try {
+                    player?.playbackParameters = PlaybackParameters(s, p)
+                } catch (_: Exception) {}
             }
         }
     }
@@ -60,15 +65,18 @@ object AudioSpeedPitchManager {
     }
 
     fun setSpeedAndPitch(context: Context, player: Player?, newSpeed: Float, newPitch: Float) {
+        val appCtx = context.applicationContext
         val safeSpeed = newSpeed.coerceIn(0.25f, 2.5f)
         val safePitch = newPitch.coerceIn(0.25f, 2.5f)
         _speed.value = safeSpeed
         _pitch.value = safePitch
 
-        player?.playbackParameters = PlaybackParameters(safeSpeed, safePitch)
+        try {
+            player?.playbackParameters = PlaybackParameters(safeSpeed, safePitch)
+        } catch (_: Exception) {}
 
         scope.launch(Dispatchers.IO) {
-            context.dataStore.edit { prefs ->
+            appCtx.dataStore.edit { prefs ->
                 prefs[SPEED_KEY] = safeSpeed
                 prefs[PITCH_KEY] = safePitch
             }

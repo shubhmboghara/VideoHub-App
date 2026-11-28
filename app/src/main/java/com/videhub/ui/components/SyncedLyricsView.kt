@@ -82,8 +82,9 @@ fun SyncedLyricsView(
             videoId = videoId
         )
         
-        if (fetched != null && fetched.isSynced && currentChapter != null) {
-             val shiftMs = currentChapter!!.timeMs
+        val chapterSnapshot = currentChapter
+        if (fetched != null && fetched.isSynced && chapterSnapshot != null) {
+             val shiftMs = chapterSnapshot.timeMs
              lyricsData = fetched.copy(lines = fetched.lines.map { it.copy(timeMs = it.timeMs + shiftMs) }, source = fetched.source + " (Chapter)")
         } else {
              lyricsData = fetched
@@ -195,8 +196,9 @@ fun SyncedLyricsView(
                                 description = if (currentChapter != null) null else description
                             )
                             
-                            if (fetched != null && fetched.isSynced && currentChapter != null) {
-                                 val shiftMs = currentChapter!!.timeMs
+                            val chapterSnapshot = currentChapter
+                            if (fetched != null && fetched.isSynced && chapterSnapshot != null) {
+                                 val shiftMs = chapterSnapshot.timeMs
                                  lyricsData = fetched.copy(lines = fetched.lines.map { it.copy(timeMs = it.timeMs + shiftMs) }, source = fetched.source + " (Chapter)")
                             } else {
                                  lyricsData = fetched
@@ -212,8 +214,9 @@ fun SyncedLyricsView(
                 }
             }
         } else {
-            val lines = lyricsData!!.lines
-            val isSynced = lyricsData!!.isSynced
+            val loadedLyrics = lyricsData ?: return@Box
+            val lines = loadedLyrics.lines
+            val isSynced = loadedLyrics.isSynced
 
             LazyColumn(
                 state = listState,

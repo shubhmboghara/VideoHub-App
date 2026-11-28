@@ -65,7 +65,13 @@ class PlaylistDownloadWorker(
                     .setSmallIcon(android.R.drawable.stat_sys_download)
                     .setProgress(100, 0, true)
                     .build()
-                notificationManager.notify(notificationId, notification)
+                try {
+                    notificationManager.notify(notificationId, notification)
+                } catch (e: SecurityException) {
+                    android.util.Log.w("PlaylistDownloadWorker", "Notification permission denied: ${e.message}")
+                } catch (e: RuntimeException) {
+                    android.util.Log.w("PlaylistDownloadWorker", "Failed to post notification: ${e.message}")
+                }
             }
 
             // Extract fresh info
@@ -76,9 +82,10 @@ class PlaylistDownloadWorker(
             val streamUrl = videoStream.content ?: return@withContext Result.failure()
             val res = videoStream.resolution ?: "unknown"
             val suffix = "${res}.mp4"
-            val safeTitle = videoTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            val safeTitle = videoTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80).ifBlank { "video" }
             val finalFileName = "${safeTitle}_$suffix"
             val tempDir = applicationContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: applicationContext.filesDir
             val finalFile = File(tempDir, finalFileName)
 
             // Download
@@ -86,22 +93,29 @@ class PlaylistDownloadWorker(
             val connection = urlObj.openConnection() as HttpURLConnection
             connection.connectTimeout = 30000
             connection.readTimeout = 30000
-            connection.connect()
-            
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                return@withContext Result.retry()
-            }
+            try {
+                connection.connect()
 
-            val inputStream = connection.inputStream
-            val outputStream = FileOutputStream(finalFile)
-            val buffer = ByteArray(8 * 1024)
-            var bytesRead: Int
-            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                outputStream.write(buffer, 0, bytesRead)
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                    return@withContext Result.retry()
+                }
+
+                connection.inputStream.use { inputStream ->
+                    FileOutputStream(finalFile).use { outputStream ->
+                        val buffer = ByteArray(8 * 1024)
+                        var bytesRead: Int
+                        while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                            if (isStopped) {
+                                throw kotlinx.coroutines.CancellationException("PlaylistDownloadWorker stopped")
+                            }
+                            outputStream.write(buffer, 0, bytesRead)
+                        }
+                        outputStream.flush()
+                    }
+                }
+            } finally {
+                connection.disconnect()
             }
-            outputStream.flush()
-            outputStream.close()
-            inputStream.close()
 
             // Save Captions
             var savedLyrics: String? = null
@@ -130,7 +144,11 @@ class PlaylistDownloadWorker(
                     description = streamInfo.description?.content,
                     subtitlesJson = subArr.toString()
                 )
-            } catch (e: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("PlaylistDownloadWorker", "Caption save skipped: ${e.message}")
+            }
 
             // Save to DB
             val originalThumbUrl = streamInfo.thumbnails.firstOrNull()?.url ?: ""
@@ -161,8 +179,10 @@ class PlaylistDownloadWorker(
 
             notificationManager.cancel(notificationId)
             Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("PlaylistDownloadWorker", "Playlist item download failed: ${e.message}")
             if (e is java.net.SocketException || e is java.io.IOException) {
                 Result.retry()
             } else {

@@ -412,12 +412,25 @@ fun PlaylistDetailScreen(
                 putExtra("playlistName", uiState.playlistName)
                 putExtra("isAudioOnly", false)
             }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                androidx.core.content.ContextCompat.startForegroundService(context, intent)
+                Toast.makeText(context, "Downloading video...", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                android.util.Log.w("PlaylistDetailScreen", "startForegroundService blocked, falling back to WorkManager: ${e.message}")
+                com.videhub.service.DownloadWorker.enqueueDownload(
+                    context = context,
+                    videoId = video.videoId,
+                    title = video.title,
+                    thumbnailUrl = video.thumbnailUrl ?: "",
+                    channelName = video.channelName,
+                    isAudioOnly = false,
+                    quality = "Video",
+                    playlistId = playlistId.toString(),
+                    playlistName = uiState.playlistName,
+                    replace = false
+                )
+                Toast.makeText(context, "Download queued...", Toast.LENGTH_SHORT).show()
             }
-            Toast.makeText(context, "Downloading video...", Toast.LENGTH_SHORT).show()
         },
         onDeleteDownloadClick = { video ->
             videoToDeleteDownload = video

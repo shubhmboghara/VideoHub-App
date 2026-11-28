@@ -96,7 +96,12 @@ fun PlayerScreenDialogs(
                         putStringArrayListExtra("urls", urls)
                         putStringArrayListExtra("titles", titles)
                     }
-                    androidx.core.content.ContextCompat.startForegroundService(context, intent)
+                    try {
+                        androidx.core.content.ContextCompat.startForegroundService(context, intent)
+                    } catch (e: Exception) {
+                        android.util.Log.w("PlayerScreenDialogs", "Unable to start QueueDownloadService: ${e.message}", e)
+                        android.widget.Toast.makeText(context, "Could not start queue download right now", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }) {
                     Text("Download All")
                 }

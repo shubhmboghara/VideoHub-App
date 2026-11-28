@@ -344,12 +344,12 @@ fun DownloadsScreen(
 
     suspend fun loadFiles() {
         withContext(Dispatchers.IO) {
-            val dir1 = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val dir1 = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
             val dir2 = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val exts = setOf("mp4", "webm", "m4a", "mp3", "mkv", "aac", "opus", "ogg", "flac")
 
             // Auto-heal legacy files that were saved without extension or with quality suffixes like _360p, _Video, _Audio
-            listOfNotNull(dir1, dir2).forEach { dir ->
+            listOfNotNull(dir1, dir2).distinctBy { it.absolutePath }.forEach { dir ->
                 if (dir.exists()) {
                     val allDiskFiles = dir.listFiles { f -> f.isFile && !f.name.endsWith(".tmp") && !f.name.endsWith(".download") && !f.name.endsWith(".part") } ?: emptyArray()
                     for (file in allDiskFiles) {
@@ -435,18 +435,14 @@ fun DownloadsScreen(
 
     val displayItems = remember(filesOnDisk, allDownloads, playlistDownloads, activeVideoIds, activeFileNames) {
         val playlistFileNames = playlistDownloads.map { it.fileName }.toSet()
-        val dir1 = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-        val dir2 = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
 
-        // 1. First, include ALL completed single downloads directly from Room DB
+        // 1. First, include ALL completed single downloads directly from Room DB matched against IO-scanned filesOnDisk
         val completedSingleEntities = allDownloads.filter {
             it.playlistId == null && it.state == "DONE" && !activeVideoIds.contains(it.videoId)
         }
 
         val itemsFromDb = completedSingleEntities.mapNotNull { entity ->
-            val directFile1 = dir1?.let { File(it, entity.fileName) }?.takeIf { it.exists() && it.isFile && it.length() > 0L }
-            val directFile2 = dir2.takeIf { it.exists() }?.let { File(it, entity.fileName) }?.takeIf { it.exists() && it.isFile && it.length() > 0L }
-            val matchedFromDisk = directFile1 ?: directFile2 ?: filesOnDisk.find { f ->
+            val matchedFromDisk = filesOnDisk.find { f ->
                 f.name == entity.fileName ||
                 f.name.equals(entity.fileName, ignoreCase = true) ||
                 (entity.videoId.isNotBlank() && f.name.contains(entity.videoId)) ||
@@ -676,8 +672,9 @@ fun DownloadsScreen(
     }
 
     // Cancel Active Download Confirmation Dialog
-    if (showCancelConfirmDialog && cancelTargetProgress != null) {
-        val progressItem = cancelTargetProgress!!
+    val activeCancelTarget = cancelTargetProgress
+    if (showCancelConfirmDialog && activeCancelTarget != null) {
+        val progressItem = activeCancelTarget
         AlertDialog(
             onDismissRequest = { showCancelConfirmDialog = false; cancelTargetProgress = null },
             title = { Text("Cancel Download?", fontSize = 20.sp, fontWeight = FontWeight.SemiBold) },
@@ -696,8 +693,8 @@ fun DownloadsScreen(
 
                         scope.launch(Dispatchers.IO) {
                             try {
-                                val tempDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                                tempDir?.listFiles { f -> f.name.contains(progressItem.videoId) && f.name.endsWith(".part") }?.forEach { it.delete() }
+                                val tempDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                                tempDir.listFiles { f -> f.name.contains(progressItem.videoId) && f.name.endsWith(".part") }?.forEach { it.delete() }
                                 db.downloadedVideoDao().deletePlaceholderByVideoId(progressItem.videoId)
                             } catch (_: Exception) {}
                         }
@@ -717,23 +714,22 @@ fun DownloadsScreen(
         )
     }
 
-    if (selectedItemForDetails != null) {
+    selectedItemForDetails?.let { detailItem ->
         DownloadItemDetailsSheet(
-            item = selectedItemForDetails!!,
+            item = detailItem,
             onDismiss = { selectedItemForDetails = null },
             onPlay = { isMusic ->
-                val target = selectedItemForDetails ?: return@DownloadItemDetailsSheet
                 selectedItemForDetails = null
                 onVideoClick(
-                    target.file.absolutePath,
-                    target.dbEntity?.title ?: cleanTitle(target.file.nameWithoutExtension),
-                    target.dbEntity?.thumbnailUrl ?: "",
+                    detailItem.file.absolutePath,
+                    detailItem.dbEntity?.title ?: cleanTitle(detailItem.file.nameWithoutExtension),
+                    detailItem.dbEntity?.thumbnailUrl ?: "",
                     isMusic
                 )
             },
             onDelete = {
-                itemToDelete = selectedItemForDetails
-                fileToDelete = selectedItemForDetails?.file
+                itemToDelete = detailItem
+                fileToDelete = detailItem.file
                 selectedItemForDetails = null
                 showDeleteDialog = true
             }
@@ -888,9 +884,9 @@ fun DownloadsScreen(
                                     scope.launch(Dispatchers.IO) {
                                         try {
                                             var cleanedCount = 0
-                                            val dir1 = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                                            val dir1 = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
                                             val dir2 = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                                            listOfNotNull(dir1, dir2).forEach { dir ->
+                                            listOfNotNull(dir1, dir2).distinctBy { it.absolutePath }.forEach { dir ->
                                                 if (dir.exists()) {
                                                     dir.listFiles { f -> f.length() == 0L || f.name.endsWith(".tmp") || f.name.endsWith(".part") }?.forEach {
                                                         if (it.delete()) cleanedCount++

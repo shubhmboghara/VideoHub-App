@@ -10,8 +10,8 @@ sealed class Screen(val route: String) {
     data class Player(val videoUrl: String) : Screen("player_view?videoUrl={videoUrl}&title={title}&thumbnailUrl={thumbnailUrl}&isMusicMode={isMusicMode}&isFullscreen={isFullscreen}") {
         companion object {
             const val ROUTE = "player_view?videoUrl={videoUrl}&title={title}&thumbnailUrl={thumbnailUrl}&isMusicMode={isMusicMode}&isFullscreen={isFullscreen}"
-            fun createRoute(videoUrl: String, title: String = "", thumbnailUrl: String = "", isMusicMode: Boolean = false, isFullscreen: Boolean = false) = 
-                "player_view?videoUrl=$videoUrl&title=$title&thumbnailUrl=$thumbnailUrl&isMusicMode=$isMusicMode&isFullscreen=$isFullscreen"
+            fun createRoute(videoUrl: String, title: String = "", thumbnailUrl: String = "", isMusicMode: Boolean = false, isFullscreen: Boolean = false) =
+                "player_view?videoUrl=${android.net.Uri.encode(videoUrl)}&title=${android.net.Uri.encode(title)}&thumbnailUrl=${android.net.Uri.encode(thumbnailUrl)}&isMusicMode=$isMusicMode&isFullscreen=$isFullscreen"
         }
     }
 

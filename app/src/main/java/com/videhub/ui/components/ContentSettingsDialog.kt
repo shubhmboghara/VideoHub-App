@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.videhub.data.SettingsManager
 import com.videhub.extractor.ExtractorHelper
 import kotlinx.coroutines.launch
@@ -24,10 +25,10 @@ fun ContentSettingsDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     
-    val currentLanguage by SettingsManager.getContentLanguage(context).collectAsState(initial = "en")
-    val currentCountry by SettingsManager.getContentCountry(context).collectAsState(initial = "US")
+    val currentLanguage by SettingsManager.getContentLanguage(context).collectAsStateWithLifecycle(initialValue = "en")
+    val currentCountry by SettingsManager.getContentCountry(context).collectAsStateWithLifecycle(initialValue = "US")
     
-    var selectedTab by remember { mutableStateOf(0) } // 0: Language, 1: Region
+    var selectedTab by remember { androidx.compose.runtime.mutableIntStateOf(0) } // 0: Language, 1: Region
     
     val languages = listOf(
         "en" to "English",

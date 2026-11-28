@@ -1,12 +1,24 @@
 package com.videhub.navigation
 
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
-import androidx.navigation.NavType
 import com.videhub.ui.screens.*
+
+private fun NavHostController.navigateSingleTop(route: String) {
+    if (route.isBlank()) return
+    try {
+        navigate(route) {
+            launchSingleTop = true
+        }
+    } catch (_: IllegalArgumentException) {
+        // Ignore malformed or unknown route safely rather than crashing
+    }
+}
 
 @Composable
 fun NavGraph(
@@ -22,17 +34,17 @@ fun NavGraph(
             HomeScreen(
                 sharedViewModel = sharedViewModel,
                 onVideoClick = { url, t, thumb -> onNavigateToPlayer(url, t, thumb, false, false) },
-                onChannelClick = { ch -> navController.navigate(Screen.Channel.createRoute(ch)) },
-                onSearchClick = { navController.navigate(Screen.Explore.route) },
-                onPlaylistClick = { playlistUrl -> navController.navigate(Screen.OnlinePlaylist.createRoute(playlistUrl)) }
+                onChannelClick = { ch -> navController.navigateSingleTop(Screen.Channel.createRoute(ch)) },
+                onSearchClick = { navController.navigateSingleTop(Screen.Explore.route) },
+                onPlaylistClick = { playlistUrl -> navController.navigateSingleTop(Screen.OnlinePlaylist.createRoute(playlistUrl)) }
             )
         }
         composable(Screen.Explore.route) {
             ExploreScreen(
                 sharedViewModel = sharedViewModel,
                 onVideoClick = { url, t, thumb -> onNavigateToPlayer(url, t, thumb, false, false) },
-                onChannelClick = { ch -> navController.navigate(Screen.Channel.createRoute(ch)) },
-                onPlaylistClick = { playlistUrl -> navController.navigate(Screen.OnlinePlaylist.createRoute(playlistUrl)) },
+                onChannelClick = { ch -> navController.navigateSingleTop(Screen.Channel.createRoute(ch)) },
+                onPlaylistClick = { playlistUrl -> navController.navigateSingleTop(Screen.OnlinePlaylist.createRoute(playlistUrl)) },
                 onBack = { navController.popBackStack() }
             )
         }
@@ -40,8 +52,8 @@ fun NavGraph(
             SubscriptionsScreen(
                 sharedViewModel = sharedViewModel,
                 onVideoClick = { url, t, thumb -> onNavigateToPlayer(url, t, thumb, false, false) },
-                onChannelClick = { ch -> navController.navigate(Screen.Channel.createRoute(ch)) },
-                onSearchClick = { navController.navigate(Screen.Explore.route) }
+                onChannelClick = { ch -> navController.navigateSingleTop(Screen.Channel.createRoute(ch)) },
+                onSearchClick = { navController.navigateSingleTop(Screen.Explore.route) }
             )
         }
         composable(Screen.Downloads.route) {
@@ -53,9 +65,9 @@ fun NavGraph(
         composable(Screen.Library.route) {
             LibraryScreen(
                 sharedViewModel = sharedViewModel,
-                onNavigate = { route -> navController.navigate(route) },
-                onWatchLaterClick = { navController.navigate("watch_later") },
-                onSearchClick = { navController.navigate(Screen.Explore.route) }
+                onNavigate = { route -> navController.navigateSingleTop(route) },
+                onWatchLaterClick = { navController.navigateSingleTop("watch_later") },
+                onSearchClick = { navController.navigateSingleTop(Screen.Explore.route) }
             )
         }
         composable(
@@ -116,12 +128,12 @@ fun NavGraph(
                 channelId = channelId,
                 onBack = { navController.popBackStack() },
                 onVideoClick = { videoUrl, t, thumb -> onNavigateToPlayer(videoUrl, t, thumb, false, false) },
-                onPlaylistClick = { playlistUrl -> navController.navigate(Screen.OnlinePlaylist.createRoute(playlistUrl)) },
+                onPlaylistClick = { playlistUrl -> navController.navigateSingleTop(Screen.OnlinePlaylist.createRoute(playlistUrl)) },
                 onAboutClick = {
-                    val encodedId = try { java.net.URLEncoder.encode(channelId, "UTF-8") } catch (e: Exception) { channelId }
-                    navController.navigate("channel_bio?channelId=$encodedId")
+                    val encodedId = Uri.encode(channelId)
+                    navController.navigateSingleTop("channel_bio?channelId=$encodedId")
                 },
-                onSearchClick = { navController.navigate(Screen.Explore.route) }
+                onSearchClick = { navController.navigateSingleTop(Screen.Explore.route) }
             )
         }
         composable(
@@ -136,8 +148,8 @@ fun NavGraph(
                 sharedViewModel = sharedViewModel,
                 channelId = navChannelId.ifBlank { sharedViewModel.currentChannelId },
                 onBack = { navController.popBackStack() },
-                onChannelClick = { ch -> navController.navigate(Screen.Channel.createRoute(ch)) },
-                onSearchClick = { navController.navigate(Screen.Explore.route) }
+                onChannelClick = { ch -> navController.navigateSingleTop(Screen.Channel.createRoute(ch)) },
+                onSearchClick = { navController.navigateSingleTop(Screen.Explore.route) }
             )
         }
         composable("history") {
@@ -148,13 +160,13 @@ fun NavGraph(
         composable("watch_later") {
             com.videhub.ui.screens.WatchLaterScreen(
                 onVideoClick = { videoUrl, t, thumb -> onNavigateToPlayer(videoUrl, t, thumb, false, false) },
-                onSearchClick = { navController.navigate(Screen.Explore.route) }
+                onSearchClick = { navController.navigateSingleTop(Screen.Explore.route) }
             )
         }
         composable("playlists") {
             PlaylistsScreen(
-                onPlaylistClick = { id -> navController.navigate("custom_playlist/$id") },
-                onNavigate = { route -> navController.navigate(route) },
+                onPlaylistClick = { id -> navController.navigateSingleTop("custom_playlist/$id") },
+                onNavigate = { route -> navController.navigateSingleTop(route) },
                 onVideoClick = { videoUrl, t, thumb -> onNavigateToPlayer(videoUrl, t, thumb, false, false) }
             )
         }
@@ -166,7 +178,7 @@ fun NavGraph(
             PlaylistDetailScreen(
                 playlistId = id,
                 onVideoClick = { videoUrl, t, thumb -> onNavigateToPlayer(videoUrl, t, thumb, false, false) },
-                onSearchClick = { navController.navigate(Screen.Explore.route) }
+                onSearchClick = { navController.navigateSingleTop(Screen.Explore.route) }
             )
         }
         composable("liked_videos") {

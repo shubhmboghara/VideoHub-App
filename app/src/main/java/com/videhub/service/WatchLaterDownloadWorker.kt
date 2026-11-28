@@ -77,16 +77,14 @@ class WatchLaterDownloadWorker(
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Watch Later Downloads",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Notifications for Watch Later playlist download progress"
-            }
-            notificationManager.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Watch Later Downloads",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Notifications for Watch Later playlist download progress"
         }
+        notificationManager.createNotificationChannel(channel)
     }
 
     private fun buildNotification(
@@ -162,20 +160,26 @@ class WatchLaterDownloadWorker(
                 return@withContext Result.success()
             }
 
-            setForeground(
-                createForegroundInfo(
-                    trackIndex = 1,
-                    totalCount = total,
-                    itemProgress = 0,
-                    itemTitle = initialPlaylist?.currentVideoTitle ?: "Watch Later"
+            try {
+                setForeground(
+                    createForegroundInfo(
+                        trackIndex = 1,
+                        totalCount = total,
+                        itemProgress = 0,
+                        itemTitle = initialPlaylist?.currentVideoTitle ?: "Watch Later"
+                    )
                 )
-            )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("WatchLaterDownloadWorker", "Unable to promote worker to foreground: ${e.message}")
+            }
 
             // Loop through videos in Watch Later that are not yet DONE
             val playlistId = WatchLaterSyncManager.WATCH_LATER_ID
             val videos = videoDao.getPlaylistVideosSync(playlistId)
             val downloadDir = applicationContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                ?: return@withContext Result.failure()
+                ?: applicationContext.filesDir
 
             for ((idx, video) in videos.withIndex()) {
                 if (isStopped) {
@@ -224,10 +228,16 @@ class WatchLaterDownloadWorker(
                     currentVideoTitle = video.title
                 )
 
-                notificationManager.notify(
-                    NOTIFICATION_ID,
-                    buildNotification(currentTrackNumber, total, 0, video.title).build()
-                )
+                try {
+                    notificationManager.notify(
+                        NOTIFICATION_ID,
+                        buildNotification(currentTrackNumber, total, 0, video.title).build()
+                    )
+                } catch (e: SecurityException) {
+                    Log.w("WatchLaterDownloadWorker", "Notification permission denied during Watch Later download: ${e.message}")
+                } catch (e: RuntimeException) {
+                    Log.w("WatchLaterDownloadWorker", "Failed to post Watch Later download notification: ${e.message}")
+                }
 
                 // Download single video with Range resume
                 val videoSuccess = downloadSingleVideo(
@@ -368,186 +378,193 @@ class WatchLaterDownloadWorker(
             var downloadedBytes = if (partialFile.exists()) partialFile.length() else 0L
 
             val urlObj = URL(directUrl)
-            var connection = urlObj.openConnection() as HttpURLConnection
-            connection.connectTimeout = CONNECT_TIMEOUT_MS
-            connection.readTimeout = READ_TIMEOUT_MS
-            connection.instanceFollowRedirects = true
-
-            // Send Range header if partial download exists
-            if (downloadedBytes > 0L) {
-                connection.setRequestProperty("Range", "bytes=$downloadedBytes-")
-            }
-
-            connection.connect()
-
-            var responseCode = connection.responseCode
-
-            // Handle redirect if needed
-            if (responseCode == HttpURLConnection.HTTP_MOVED_PERM || responseCode == HttpURLConnection.HTTP_MOVED_TEMP) {
-                val newUrl = connection.getHeaderField("Location")
-                connection.disconnect()
-                connection = URL(newUrl).openConnection() as HttpURLConnection
+            var connection: HttpURLConnection? = null
+            try {
+                connection = urlObj.openConnection() as HttpURLConnection
                 connection.connectTimeout = CONNECT_TIMEOUT_MS
                 connection.readTimeout = READ_TIMEOUT_MS
+                connection.instanceFollowRedirects = true
+
+                // Send Range header if partial download exists
                 if (downloadedBytes > 0L) {
                     connection.setRequestProperty("Range", "bytes=$downloadedBytes-")
                 }
+
                 connection.connect()
-                responseCode = connection.responseCode
-            }
 
-            var appendToFile = false
-            var totalContentLength = connection.contentLengthLong
+                var responseCode = connection.responseCode
 
-            if (responseCode == 206) {
-                // Range request accepted!
-                appendToFile = true
-                if (totalContentLength > 0) {
-                    totalContentLength += downloadedBytes
+                // Handle redirect if needed
+                if (responseCode == HttpURLConnection.HTTP_MOVED_PERM || responseCode == HttpURLConnection.HTTP_MOVED_TEMP) {
+                    val newUrl = connection.getHeaderField("Location")
+                    if (newUrl.isNullOrBlank()) {
+                        throw IOException("Redirect response missing Location header")
+                    }
+                    connection.disconnect()
+                    connection = URL(newUrl).openConnection() as HttpURLConnection
+                    connection.connectTimeout = CONNECT_TIMEOUT_MS
+                    connection.readTimeout = READ_TIMEOUT_MS
+                    if (downloadedBytes > 0L) {
+                        connection.setRequestProperty("Range", "bytes=$downloadedBytes-")
+                    }
+                    connection.connect()
+                    responseCode = connection.responseCode
                 }
-            } else if (responseCode == 200) {
-                // Server returned full stream instead of range: delete partial file and restart from 0
-                if (partialFile.exists()) {
-                    partialFile.delete()
+
+                if (responseCode == 416) {
+                    // Range not satisfiable: delete partial file and re-request from byte 0 without Range header
+                    connection.disconnect()
+                    if (partialFile.exists()) {
+                        partialFile.delete()
+                    }
+                    downloadedBytes = 0L
+                    connection = urlObj.openConnection() as HttpURLConnection
+                    connection.connectTimeout = CONNECT_TIMEOUT_MS
+                    connection.readTimeout = READ_TIMEOUT_MS
+                    connection.instanceFollowRedirects = true
+                    connection.connect()
+                    responseCode = connection.responseCode
                 }
-                downloadedBytes = 0L
-                appendToFile = false
-            } else if (responseCode == 416) {
-                // Range not satisfiable: restart from 0
-                if (partialFile.exists()) {
-                    partialFile.delete()
+
+                var appendToFile = false
+                var totalContentLength = connection.contentLengthLong
+
+                if (responseCode == 206) {
+                    // Range request accepted!
+                    appendToFile = true
+                    if (totalContentLength > 0) {
+                        totalContentLength += downloadedBytes
+                    }
+                } else if (responseCode == 200) {
+                    // Server returned full stream instead of range: delete partial file and restart from 0
+                    if (partialFile.exists()) {
+                        partialFile.delete()
+                    }
+                    downloadedBytes = 0L
+                    appendToFile = false
+                } else {
+                    throw IOException("Server returned HTTP $responseCode")
                 }
-                downloadedBytes = 0L
-                appendToFile = false
-            } else {
-                throw IOException("Server returned HTTP $responseCode")
-            }
 
-            val inputStream: InputStream = connection.inputStream
-            val outputStream = FileOutputStream(partialFile, appendToFile)
-            val buffer = ByteArray(16 * 1024)
-            var bytesRead: Int
+                var lastDbWriteTime = 0L
+                val buffer = ByteArray(16 * 1024)
+                var bytesRead: Int
 
-            var lastDbWriteTime = 0L
-            var lastByteReceivedTime = System.currentTimeMillis()
+                connection.inputStream.use { inputStream ->
+                    FileOutputStream(partialFile, appendToFile).use { outputStream ->
+                        while (true) {
+                            if (isStopped) {
+                                outputStream.flush()
+                                videoDao.updateVideoStateWithHeartbeat(
+                                    videoId = video.videoId,
+                                    state = "PAUSED",
+                                    errorMessage = null,
+                                    lastUpdatedAt = System.currentTimeMillis()
+                                )
+                                return@withContext false
+                            }
 
-            try {
-                while (true) {
-                    if (isStopped) {
+                            bytesRead = inputStream.read(buffer)
+                            if (bytesRead == -1) break
+
+                            outputStream.write(buffer, 0, bytesRead)
+                            downloadedBytes += bytesRead
+
+                            val now = System.currentTimeMillis()
+                            // Throttled writes to DB (at most 4 updates per second)
+                            if (now - lastDbWriteTime >= THROTTLE_INTERVAL_MS) {
+                                lastDbWriteTime = now
+                                val itemPercent = if (totalContentLength > 0) {
+                                    ((downloadedBytes * 100) / totalContentLength).toInt().coerceIn(0, 99)
+                                } else 0
+
+                                videoDao.updateVideoProgressWithHeartbeat(
+                                    videoId = video.videoId,
+                                    state = "DOWNLOADING",
+                                    progress = itemPercent,
+                                    bytesDownloaded = downloadedBytes,
+                                    totalBytes = totalContentLength.coerceAtLeast(downloadedBytes),
+                                    lastUpdatedAt = now
+                                )
+
+                                val overallWeightedProgress = if (totalCount > 0) {
+                                    (((currentTrackNumber - 1) * 100 + itemPercent) / totalCount).coerceIn(0, 99)
+                                } else 0
+
+                                playlistDao.updatePlaylistProgress(
+                                    playlistId = WatchLaterSyncManager.WATCH_LATER_ID,
+                                    completedCount = currentTrackNumber - 1,
+                                    progress = overallWeightedProgress,
+                                    downloadedBytes = downloadedBytes,
+                                    totalBytes = totalContentLength,
+                                    state = "DOWNLOADING",
+                                    currentVideoIndex = currentTrackNumber,
+                                    currentVideoProgress = itemPercent,
+                                    currentVideoTitle = video.title
+                                )
+
+                                try {
+                                    notificationManager.notify(
+                                        NOTIFICATION_ID,
+                                        buildNotification(currentTrackNumber, totalCount, overallWeightedProgress, video.title).build()
+                                    )
+                                } catch (e: SecurityException) {
+                                    Log.w("WatchLaterDownloadWorker", "Notification permission denied during progress update: ${e.message}")
+                                } catch (e: RuntimeException) {
+                                    Log.w("WatchLaterDownloadWorker", "Failed to update Watch Later progress notification: ${e.message}")
+                                }
+                            }
+                        }
+
                         outputStream.flush()
-                        outputStream.close()
-                        inputStream.close()
-                        connection.disconnect()
-                        videoDao.updateVideoStateWithHeartbeat(
-                            videoId = video.videoId,
-                            state = "PAUSED",
-                            errorMessage = null,
-                            lastUpdatedAt = System.currentTimeMillis()
-                        )
-                        return@withContext false
-                    }
-
-                    bytesRead = inputStream.read(buffer)
-                    if (bytesRead == -1) break
-
-                    outputStream.write(buffer, 0, bytesRead)
-                    downloadedBytes += bytesRead
-                    lastByteReceivedTime = System.currentTimeMillis()
-
-                    val now = System.currentTimeMillis()
-                    // Check stall timeout
-                    if (now - lastByteReceivedTime > STALL_TIMEOUT_MS) {
-                        throw SocketTimeoutException("Download stalled: no data for 30s")
-                    }
-
-                    // Throttled writes to DB (at most 4 updates per second)
-                    if (now - lastDbWriteTime >= THROTTLE_INTERVAL_MS) {
-                        lastDbWriteTime = now
-                        val itemPercent = if (totalContentLength > 0) {
-                            ((downloadedBytes * 100) / totalContentLength).toInt().coerceIn(0, 99)
-                        } else 0
-
-                        videoDao.updateVideoProgressWithHeartbeat(
-                            videoId = video.videoId,
-                            state = "DOWNLOADING",
-                            progress = itemPercent,
-                            bytesDownloaded = downloadedBytes,
-                            totalBytes = totalContentLength.coerceAtLeast(downloadedBytes),
-                            lastUpdatedAt = now
-                        )
-
-                        val overallWeightedProgress = if (totalCount > 0) {
-                            (((currentTrackNumber - 1) * 100 + itemPercent) / totalCount).coerceIn(0, 99)
-                        } else 0
-
-                        playlistDao.updatePlaylistProgress(
-                            playlistId = WatchLaterSyncManager.WATCH_LATER_ID,
-                            completedCount = currentTrackNumber - 1,
-                            progress = overallWeightedProgress,
-                            downloadedBytes = downloadedBytes,
-                            totalBytes = totalContentLength,
-                            state = "DOWNLOADING",
-                            currentVideoIndex = currentTrackNumber,
-                            currentVideoProgress = itemPercent,
-                            currentVideoTitle = video.title
-                        )
-
-                        notificationManager.notify(
-                            NOTIFICATION_ID,
-                            buildNotification(currentTrackNumber, totalCount, overallWeightedProgress, video.title).build()
-                        )
                     }
                 }
-
-                outputStream.flush()
-                outputStream.close()
-                inputStream.close()
-                connection.disconnect()
-
-                // Finalize file: partial file becomes final file
-                if (targetFile.exists()) targetFile.delete()
-                partialFile.renameTo(targetFile)
-
-                // Download and store thumbnail locally
-                val localThumbPath = try {
-                    com.videhub.utils.ThumbnailDownloader.downloadThumbnail(
-                        applicationContext,
-                        video.videoId,
-                        video.thumbnailUrl
-                    ) ?: video.thumbnailUrl
-                } catch (_: Exception) {
-                    video.thumbnailUrl
-                }
-
-                // Clean up placeholder records for this video
-                if (video.fileName != targetFile.name) {
-                    videoDao.deleteDownloadByFileName(video.fileName)
-                }
-                videoDao.deletePlaceholderByVideoId(video.videoId)
-
-                // Update video state to DONE
-                videoDao.insertDownload(
-                    video.copy(
-                        fileName = targetFile.name,
-                        thumbnailUrl = localThumbPath,
-                        state = "DONE",
-                        progress = 100,
-                        bytesDownloaded = targetFile.length(),
-                        totalBytes = targetFile.length(),
-                        errorMessage = null,
-                        lastUpdatedAt = System.currentTimeMillis(),
-                        partialFilePath = null
-                    )
-                )
-
-                true
-            } catch (e: Exception) {
-                outputStream.flush()
-                outputStream.close()
-                inputStream.close()
-                connection.disconnect()
-                throw e
+            } finally {
+                connection?.disconnect()
             }
+
+            // Finalize file: partial file becomes final file
+            if (targetFile.exists()) targetFile.delete()
+            if (!partialFile.renameTo(targetFile)) {
+                partialFile.copyTo(targetFile, overwrite = true)
+                partialFile.delete()
+            }
+
+            // Download and store thumbnail locally
+            val localThumbPath = try {
+                com.videhub.utils.ThumbnailDownloader.downloadThumbnail(
+                    applicationContext,
+                    video.videoId,
+                    video.thumbnailUrl
+                ) ?: video.thumbnailUrl
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                video.thumbnailUrl
+            }
+
+            // Clean up placeholder records for this video
+            if (video.fileName != targetFile.name) {
+                videoDao.deleteDownloadByFileName(video.fileName)
+            }
+            videoDao.deletePlaceholderByVideoId(video.videoId)
+
+            // Update video state to DONE
+            videoDao.insertDownload(
+                video.copy(
+                    fileName = targetFile.name,
+                    thumbnailUrl = localThumbPath,
+                    state = "DONE",
+                    progress = 100,
+                    bytesDownloaded = targetFile.length(),
+                    totalBytes = targetFile.length(),
+                    errorMessage = null,
+                    lastUpdatedAt = System.currentTimeMillis(),
+                    partialFilePath = null
+                )
+            )
+
+            true
         } catch (e: CancellationException) {
             videoDao.updateVideoStateWithHeartbeat(
                 videoId = video.videoId,

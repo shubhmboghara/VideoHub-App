@@ -33,9 +33,10 @@ class DownloadCancelReceiver : BroadcastReceiver() {
             WorkManager.getInstance(context).cancelUniqueWork(uniqueName)
         }
 
-        // 2. Cancel in DownloadService if running there
+        // 2. Cancel in DownloadService / PlaylistDownloadService if running there
         if (notificationId != 0) {
             DownloadService.cancelDownload(context, notificationId)
+            PlaylistDownloadService.cancelByNotificationId(notificationId)
             DownloadProgressTracker.removeDownload(notificationId)
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(notificationId)
@@ -44,12 +45,15 @@ class DownloadCancelReceiver : BroadcastReceiver() {
         // 3. Cancel playlist if applicable
         if (!playlistId.isNullOrBlank()) {
             DownloadService.cancelPlaylist(context, playlistId)
+            PlaylistDownloadService.cancelPlaylistById(playlistId)
         }
 
-        // 4. Update database asynchronously
+        // 4. Update database asynchronously with goAsync() so the process isn't killed mid-write
+        val pendingResult = goAsync()
+        val appCtx = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val db = AppDatabase.getDatabase(context)
+                val db = AppDatabase.getDatabase(appCtx)
                 if (videoId.isNotBlank()) {
                     db.downloadedVideoDao().updateVideoStateWithHeartbeat(
                         videoId = videoId,
@@ -61,6 +65,8 @@ class DownloadCancelReceiver : BroadcastReceiver() {
                 }
             } catch (e: Exception) {
                 Log.w("DownloadCancelReceiver", "Failed to update DB on cancel", e)
+            } finally {
+                pendingResult.finish()
             }
         }
     }

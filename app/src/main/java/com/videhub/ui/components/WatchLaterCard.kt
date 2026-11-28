@@ -62,7 +62,8 @@ fun WatchLaterCard(
         isDownloading -> "Downloading $currentIdx of $totalCount • $overallProgress%"
         isFailed -> playlist?.errorMessage ?: "Download failed"
         totalCount > 0 -> {
-            val bytes = if ((playlist?.totalBytes ?: 0L) > 0L) playlist!!.totalBytes else (playlist?.downloadedBytes ?: 0L)
+            val totalB = playlist?.totalBytes ?: 0L
+            val bytes = if (totalB > 0L) totalB else (playlist?.downloadedBytes ?: 0L)
             if (bytes > 0L) "$totalCount videos • ${formatMB(bytes)}" else "$totalCount videos"
         }
         else -> "No saved videos"
@@ -106,9 +107,10 @@ fun WatchLaterCard(
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
-                    if (!playlist?.thumbnailUrl.isNullOrBlank()) {
+                    val thumbUrl = playlist?.thumbnailUrl
+                    if (!thumbUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = playlist!!.thumbnailUrl,
+                            model = thumbUrl,
                             contentDescription = "Watch Later Cover",
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop

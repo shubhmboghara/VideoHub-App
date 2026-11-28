@@ -51,27 +51,29 @@ object CaptionService {
             val jsonArray = org.json.JSONArray(lyricsJson)
             val sb = java.lang.StringBuilder("WEBVTT\n\n")
             for (i in 0 until jsonArray.length()) {
-                val obj = jsonArray.getJSONObject(i)
-                val start = obj.getLong("startMillis")
-                val end = obj.getLong("endMillis")
-                val text = obj.getString("nativeText")
+                val obj = jsonArray.optJSONObject(i) ?: continue
+                val start = obj.optLong("startMillis", 0L).coerceAtLeast(0L)
+                val end = obj.optLong("endMillis", start + 3000L).coerceAtLeast(start)
+                val text = obj.optString("nativeText", "")
+                if (text.isBlank()) continue
                 sb.append(formatVttTime(start)).append(" --> ").append(formatVttTime(end)).append("\n")
                 sb.append(text).append("\n\n")
             }
-            val safeName = videoId.replace(Regex("[^a-zA-Z0-9]"), "_") + ".vtt"
+            val safeName = videoId.replace(Regex("[^a-zA-Z0-9]"), "_").take(80).ifBlank { "captions" } + ".vtt"
             val file = java.io.File(context.cacheDir, safeName)
             file.writeText(sb.toString())
             return file
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return null
         }
     }
-    
+
     private fun formatVttTime(millis: Long): String {
-        val ms = millis % 1000
-        val s = (millis / 1000) % 60
-        val m = (millis / 60000) % 60
-        val h = millis / 3600000
-        return String.format("%02d:%02d:%02d.%03d", h, m, s, ms)
+        val safeMillis = millis.coerceAtLeast(0L)
+        val ms = safeMillis % 1000
+        val s = (safeMillis / 1000) % 60
+        val m = (safeMillis / 60000) % 60
+        val h = safeMillis / 3600000
+        return String.format(java.util.Locale.US, "%02d:%02d:%02d.%03d", h, m, s, ms)
     }
 }

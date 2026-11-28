@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -484,7 +485,7 @@ fun VideoCard(
             verticalAlignment = Alignment.Top
         ) {
             // Check if creator is currently live (either video is live or channel has an ongoing live stream)
-            val liveKeys by com.videhub.utils.ChannelLiveStatusManager.liveChannelKeys.collectAsState()
+            val liveKeys by com.videhub.utils.ChannelLiveStatusManager.liveChannelKeys.collectAsStateWithLifecycle()
             val isChannelBroadcastingLive = remember(liveKeys, channelUrl, channel) {
                 com.videhub.utils.ChannelLiveStatusManager.isChannelLive(channelUrl, channel)
             }
@@ -782,7 +783,7 @@ fun VideoRowItem(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (uploaderAvatarUrl != null || !uploaderUrl.isNullOrBlank()) {
-                    val liveKeys by com.videhub.utils.ChannelLiveStatusManager.liveChannelKeys.collectAsState()
+                    val liveKeys by com.videhub.utils.ChannelLiveStatusManager.liveChannelKeys.collectAsStateWithLifecycle()
                     val isChannelBroadcastingLive = remember(liveKeys, uploaderUrl, uploaderName) {
                         com.videhub.utils.ChannelLiveStatusManager.isChannelLive(uploaderUrl, uploaderName)
                     }

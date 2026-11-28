@@ -16,6 +16,7 @@ import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import org.json.JSONArray
@@ -33,38 +34,44 @@ data class ChannelAboutInfo(
 data class SponsorSegment(val start: Float, val end: Float, val category: String)
 
 object ExtractorHelper {
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
 
     suspend fun getSponsorSegments(videoId: String): List<SponsorSegment> = withContext(Dispatchers.IO) {
         try {
             val url = "https://sponsor.ajay.app/api/skipSegments?videoID=${URLEncoder.encode(videoId, "UTF-8")}"
             val request = Request.Builder().url(url).build()
-            val response = client.newCall(request).execute()
-            if (response.isSuccessful) {
-                val jsonStr = response.body?.string() ?: return@withContext emptyList()
-                val jsonArray = JSONArray(jsonStr)
-                val segments = mutableListOf<SponsorSegment>()
-                for (i in 0 until jsonArray.length()) {
-                    val obj = jsonArray.getJSONObject(i)
-                    val segment = obj.getJSONArray("segment")
-                    val start = segment.getDouble(0).toFloat()
-                    val end = segment.getDouble(1).toFloat()
-                    val category = obj.getString("category")
-                    if (category == "sponsor") {
-                        segments.add(SponsorSegment(start, end, category))
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    val jsonStr = response.body?.string() ?: return@withContext emptyList()
+                    val jsonArray = JSONArray(jsonStr)
+                    val segments = mutableListOf<SponsorSegment>()
+                    for (i in 0 until jsonArray.length()) {
+                        val obj = jsonArray.optJSONObject(i) ?: continue
+                        val segment = obj.optJSONArray("segment") ?: continue
+                        if (segment.length() < 2) continue
+                        val start = segment.optDouble(0, -1.0).toFloat()
+                        val end = segment.optDouble(1, -1.0).toFloat()
+                        val category = obj.optString("category", "")
+                        if (category == "sponsor" && start >= 0f && end > start) {
+                            segments.add(SponsorSegment(start, end, category))
+                        }
                     }
+                    return@withContext segments
                 }
-                return@withContext segments
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("ExtractorHelper", "SponsorBlock fetch failed: ${e.message}")
         }
         return@withContext emptyList()
     }
 
     @Volatile
     private var initialized = false
-    private lateinit var appContext: Context
 
     private const val ANDROID_USER_AGENT =
         "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip"
@@ -89,16 +96,7 @@ object ExtractorHelper {
 
     @Synchronized
     fun init(context: Context) {
-        appContext = context.applicationContext
-        ProxyManager.init(appContext)
-        
-        // Initial load of settings (blocking for simplicity on first init)
-        try {
-            val prefs = android.preference.PreferenceManager.getDefaultSharedPreferences(appContext)
-            // Note: we might want to use DataStore but for init we can fallback or use runBlocking
-            // For now let's just use defaults and update when changed
-        } catch (e: Exception) {}
-        
+        ProxyManager.init(context.applicationContext)
         initNewPipe()
     }
 
@@ -161,7 +159,7 @@ object ExtractorHelper {
                             val method = request.httpMethod()
                             val data = request.dataToSend()
                             if (data != null) {
-                                val mediaType = contentType.toMediaType()
+                                val mediaType = contentType.toMediaTypeOrNull() ?: "application/json; charset=utf-8".toMediaType()
                                 method(method, data.toRequestBody(mediaType))
                             } else if (method.equals("POST", ignoreCase = true)) {
                                 method(method, ByteArray(0).toRequestBody(null))
@@ -172,31 +170,35 @@ object ExtractorHelper {
                         .build()
 
                     try {
-                        val response = client.newCall(okRequest).execute()
-                        val body = response.body?.string() ?: ""
+                        client.newCall(okRequest).execute().use { response ->
+                            val body = response.body?.string() ?: ""
 
-                        return DownloaderResponse(
-                            response.code,
-                            response.message,
-                            response.headers.toMultimap(),
-                            body,
-                            response.request.url.toString()
-                        )
+                            return DownloaderResponse(
+                                response.code,
+                                response.message,
+                                response.headers.toMultimap(),
+                                body,
+                                response.request.url.toString()
+                            )
+                        }
                     } catch (e: Exception) {
                         // If a custom user-enabled proxy failed, fall back to direct connection once
                         if (ProxyManager.isProxyEnabled()) {
                             try {
                                 val directClient = ProxyManager.buildClient(null)
-                                val directResponse = directClient.newCall(okRequest).execute()
-                                val directBody = directResponse.body?.string() ?: ""
-                                return DownloaderResponse(
-                                    directResponse.code,
-                                    directResponse.message,
-                                    directResponse.headers.toMultimap(),
-                                    directBody,
-                                    directResponse.request.url.toString()
-                                )
-                            } catch (_: Exception) {}
+                                directClient.newCall(okRequest).execute().use { directResponse ->
+                                    val directBody = directResponse.body?.string() ?: ""
+                                    return DownloaderResponse(
+                                        directResponse.code,
+                                        directResponse.message,
+                                        directResponse.headers.toMultimap(),
+                                        directBody,
+                                        directResponse.request.url.toString()
+                                    )
+                                }
+                            } catch (fallbackEx: Exception) {
+                                android.util.Log.w("ExtractorHelper", "Direct fallback after proxy failure also failed: ${fallbackEx.message}")
+                            }
                         }
                         if (e is IOException) throw e
                         throw IOException(e)
@@ -223,7 +225,12 @@ object ExtractorHelper {
                     firstPage.relatedItems.addAll(more.items ?: emptyList())
                     nextPage = more.nextPage
                     pagesLoaded++
-                } catch (_: Exception) { break }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ExtractorHelper", "searchYouTube extra page failed: ${e.message}")
+                    break
+                }
             }
             firstPage.relatedItems?.removeAll { item ->
                 item is org.schabi.newpipe.extractor.stream.StreamInfoItem &&
@@ -241,7 +248,11 @@ object ExtractorHelper {
                 try {
                     val more = SearchInfo.getMoreItems(ServiceList.YouTube, handler, info.nextPage)
                     info.relatedItems.addAll(more.items ?: emptyList())
-                } catch (_: Exception) {}
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ExtractorHelper", "searchWithChannels page 2 failed: ${e.message}")
+                }
             }
             info.relatedItems?.removeAll { item ->
                 item is org.schabi.newpipe.extractor.stream.StreamInfoItem &&
@@ -270,7 +281,11 @@ object ExtractorHelper {
                         return@withContext suggestions.take(10)
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ExtractorHelper", "NewPipe suggestions failed: ${e.message}")
+            }
 
             // 2. High-speed YouTube Suggestion API fallback
             val encoded = URLEncoder.encode(query, "UTF-8")
@@ -280,22 +295,28 @@ object ExtractorHelper {
                 .header("User-Agent", WEB_USER_AGENT)
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .build()
-            val response = buildClient().newCall(request).execute()
-            if (response.isSuccessful) {
-                val body = response.body?.string() ?: ""
-                if (body.startsWith("[")) {
-                    val array = JSONArray(body)
-                    if (array.length() > 1) {
-                        val suggestionsArray = array.getJSONArray(1)
-                        val results = mutableListOf<String>()
-                        for (i in 0 until suggestionsArray.length()) {
-                            results.add(suggestionsArray.getString(i))
+            buildClient().newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    val body = response.body?.string() ?: ""
+                    if (body.startsWith("[")) {
+                        val array = JSONArray(body)
+                        if (array.length() > 1) {
+                            val suggestionsArray = array.optJSONArray(1) ?: return@withContext emptyList()
+                            val results = mutableListOf<String>()
+                            for (i in 0 until suggestionsArray.length()) {
+                                val item = suggestionsArray.optString(i, "")
+                                if (item.isNotBlank()) results.add(item)
+                            }
+                            return@withContext results.take(10)
                         }
-                        return@withContext results.take(10)
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("ExtractorHelper", "getSearchSuggestions failed: ${e.message}")
+        }
         emptyList()
     }
 
@@ -427,27 +448,38 @@ object ExtractorHelper {
         }
     }
 
+    private const val MAX_STREAM_CACHE_SIZE = 60
     private val streamCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, StreamInfo>>()
 
     suspend fun prefetchStreamInfo(url: String) = withContext(Dispatchers.IO) {
         try {
             getStreamInfo(url)
-        } catch (e: Exception) {
-            // ignore
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // ignore prefetch failure
         }
     }
 
     suspend fun getStreamInfo(url: String, useCache: Boolean = true): StreamInfo = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
         if (useCache) {
             val cached = streamCache[url]
-            if (cached != null && System.currentTimeMillis() - cached.first < 30 * 60 * 1000) {
+            if (cached != null && now - cached.first < 30 * 60 * 1000L) {
                 return@withContext cached.second
             }
         }
 
         val info = StreamInfo.getInfo(ServiceList.YouTube, url)
         if (useCache) {
-            streamCache[url] = System.currentTimeMillis() to info
+            if (streamCache.size >= MAX_STREAM_CACHE_SIZE) {
+                streamCache.entries.removeIf { now - it.value.first >= 30 * 60 * 1000L }
+                if (streamCache.size >= MAX_STREAM_CACHE_SIZE) {
+                    val oldestKey = streamCache.entries.minByOrNull { it.value.first }?.key
+                    if (oldestKey != null) streamCache.remove(oldestKey)
+                }
+            }
+            streamCache[url] = now to info
         }
         
         android.util.Log.d("StreamInfo", "videoStreams: ${info.videoStreams?.size ?: 0}")
@@ -481,8 +513,9 @@ object ExtractorHelper {
                 .header("Cookie", COOKIES)
                 .build()
             
-            val response = client.newCall(request).execute()
-            val html = response.body?.string() ?: ""
+            val html = client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) response.body?.string() ?: "" else ""
+            }
             
             val jsonStartStr = "var ytInitialData = "
             val jsonStartIndex = html.indexOf(jsonStartStr)
@@ -550,16 +583,20 @@ object ExtractorHelper {
                     )
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("ExtractorHelper", "Failed to load channel about info: ${e.message}")
         }
         
         android.util.Log.d("ChannelAboutInfo", "Result: $result"); return@withContext result
     }
 
+    private const val MAX_CHANNEL_CACHE_SIZE = 100
     private val channelInfoCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, ChannelInfo>>()
 
     suspend fun getChannelInfo(url: String, useCache: Boolean = true): ChannelInfo = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
         val normalizedUrl = when {
             url.startsWith("http") -> url
             url.startsWith("@") -> "https://www.youtube.com/$url"
@@ -567,14 +604,21 @@ object ExtractorHelper {
         }
         if (useCache) {
             val cached = channelInfoCache[normalizedUrl]
-            if (cached != null && System.currentTimeMillis() - cached.first < 2 * 60 * 1000L) {
+            if (cached != null && now - cached.first < 2 * 60 * 1000L) {
                 return@withContext cached.second
             }
         }
         val info = ChannelInfo.getInfo(ServiceList.YouTube, normalizedUrl)
-        channelInfoCache[normalizedUrl] = System.currentTimeMillis() to info
+        if (channelInfoCache.size >= MAX_CHANNEL_CACHE_SIZE) {
+            channelInfoCache.entries.removeIf { now - it.value.first >= 2 * 60 * 1000L }
+            if (channelInfoCache.size >= MAX_CHANNEL_CACHE_SIZE) {
+                val oldestKey = channelInfoCache.entries.minByOrNull { it.value.first }?.key
+                if (oldestKey != null) channelInfoCache.remove(oldestKey)
+            }
+        }
+        channelInfoCache[normalizedUrl] = now to info
         if (info.url.isNotBlank()) {
-            channelInfoCache[info.url] = System.currentTimeMillis() to info
+            channelInfoCache[info.url] = now to info
         }
         info
     }
@@ -653,12 +697,16 @@ object ExtractorHelper {
                         currentPage = nextPage
                         pagesFetched++
                     }
-                } catch (e: Exception) {}
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ExtractorHelper", "getChannelVideos pagination failed: ${e.message}")
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("ExtractorHelper", "getChannelVideos failed: ${e.message}")
         }
         com.videhub.utils.ChannelLiveStatusManager.filterPlayableInfoItems(items)
     }
@@ -700,8 +748,10 @@ object ExtractorHelper {
                     pagesFetched++
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("ExtractorHelper", "getChannelPlaylists failed: ${e.message}")
         }
         return@withContext items.distinctBy { it.url ?: it.name ?: "" }
     }
@@ -751,8 +801,10 @@ object ExtractorHelper {
                     pagesFetched++
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("ExtractorHelper", "getChannelLiveStreams failed: ${e.message}")
         }
         return@withContext items.distinctBy { it.url ?: it.name ?: "" }
     }
@@ -761,6 +813,8 @@ object ExtractorHelper {
         try {
             val handler = try {
                 ServiceList.YouTube.searchQHFactory.fromQuery(query, listOf("playlists"), "")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 ServiceList.YouTube.searchQHFactory.fromQuery(query)
             }
@@ -771,10 +825,17 @@ object ExtractorHelper {
                 try {
                     val more = SearchInfo.getMoreItems(ServiceList.YouTube, handler, info.nextPage)
                     items.addAll(more.items.filterIsInstance<org.schabi.newpipe.extractor.playlist.PlaylistInfoItem>())
-                } catch (_: Exception) {}
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ExtractorHelper", "searchPlaylists extra page failed: ${e.message}")
+                }
             }
             items.distinctBy { it.url ?: it.name ?: "" }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
+            android.util.Log.w("ExtractorHelper", "searchPlaylists failed: ${e.message}")
             emptyList()
         }
     }
@@ -790,15 +851,23 @@ object ExtractorHelper {
             try {
                 val extra = searchYouTube("trending videos today", pages = 1)
                 items.addAll(extra.relatedItems ?: emptyList())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                // Ignore extra failure
+                android.util.Log.w("ExtractorHelper", "Extra trending search failed: ${e.message}")
             }
             com.videhub.utils.ChannelLiveStatusManager.filterPlayableInfoItems(items.distinctBy { it.url ?: "" })
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
+            android.util.Log.w("ExtractorHelper", "Trending kiosk failed, using search fallback: ${e.message}")
             try {
                 val fallback = searchYouTube("trending videos", pages = 2)
                 com.videhub.utils.ChannelLiveStatusManager.filterPlayableInfoItems(fallback.relatedItems ?: emptyList())
+            } catch (inner: kotlinx.coroutines.CancellationException) {
+                throw inner
             } catch (inner: Exception) {
+                android.util.Log.w("ExtractorHelper", "Trending fallback search failed: ${inner.message}")
                 emptyList()
             }
         }
@@ -827,7 +896,10 @@ class ListExtractorPagingSource(
                 hasMore = next?.hasNextPage() ?: false
                 filtered.addAll(com.videhub.utils.ChannelLiveStatusManager.filterPlayableInfoItems(next?.items ?: emptyList()))
                 extraPagesLoaded++
-            } catch (_: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ListExtractorPaging", "loadInitial extra page failed: ${e.message}")
                 break
             }
         }
@@ -841,7 +913,10 @@ class ListExtractorPagingSource(
             currentPage = page?.nextPage
             hasMore = page?.hasNextPage() ?: false
             com.videhub.utils.ChannelLiveStatusManager.filterPlayableInfoItems(page?.items ?: emptyList())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
+            android.util.Log.w("ListExtractorPaging", "loadNextPage failed: ${e.message}")
             hasMore = false
             emptyList()
         }

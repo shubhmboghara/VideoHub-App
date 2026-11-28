@@ -17,13 +17,16 @@ object CrossfadeManager {
     private val _crossfadeDurationSec = MutableStateFlow(0) // 0 = Off
     val crossfadeDurationSec = _crossfadeDurationSec.asStateFlow()
 
+    private var initJob: Job? = null
     private var fadeJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     fun init(context: Context) {
-        scope.launch {
-            getCrossfadeSecondsFlow(context).collect { seconds ->
-                _crossfadeDurationSec.value = seconds
+        val appCtx = context.applicationContext
+        initJob?.cancel()
+        initJob = scope.launch {
+            getCrossfadeSecondsFlow(appCtx).collect { seconds ->
+                _crossfadeDurationSec.value = seconds.coerceIn(0, 15)
             }
         }
     }
@@ -35,10 +38,12 @@ object CrossfadeManager {
     }
 
     fun setCrossfadeDuration(context: Context, seconds: Int) {
-        _crossfadeDurationSec.value = seconds
+        val appCtx = context.applicationContext
+        val clamped = seconds.coerceIn(0, 15)
+        _crossfadeDurationSec.value = clamped
         scope.launch(Dispatchers.IO) {
-            context.dataStore.edit { preferences ->
-                preferences[CROSSFADE_SECONDS_KEY] = seconds
+            appCtx.dataStore.edit { preferences ->
+                preferences[CROSSFADE_SECONDS_KEY] = clamped
             }
         }
     }
@@ -57,15 +62,23 @@ object CrossfadeManager {
         val remainingMs = duration - position
         val fadeMs = crossfade * 1000L
 
-        if (remainingMs in 1..fadeMs && fadeJob == null) {
-            val startVol = player.volume
+        if (remainingMs in 1..fadeMs && fadeJob?.isActive != true) {
+            val startVol = try { player.volume } catch (_: Exception) { 1f }
             fadeJob = scope.launch {
-                val steps = 20
-                val stepInterval = (remainingMs / steps).coerceAtLeast(50L)
-                for (i in 1..steps) {
-                    val factor = 1f - (i.toFloat() / steps.toFloat())
-                    player.volume = (startVol * factor).coerceIn(0.05f, 1f)
-                    delay(stepInterval)
+                try {
+                    val steps = 20
+                    val stepInterval = (remainingMs / steps).coerceAtLeast(50L)
+                    for (i in 1..steps) {
+                        val factor = 1f - (i.toFloat() / steps.toFloat())
+                        try {
+                            player.volume = (startVol * factor).coerceIn(0.05f, 1f)
+                        } catch (_: Exception) {
+                            break
+                        }
+                        delay(stepInterval)
+                    }
+                } finally {
+                    fadeJob = null
                 }
             }
         }
@@ -77,29 +90,40 @@ object CrossfadeManager {
     fun applyFadeIn(player: Player) {
         val crossfade = _crossfadeDurationSec.value
         if (crossfade <= 0) {
-            player.volume = 1f
+            try { player.volume = 1f } catch (_: Exception) {}
             return
         }
 
         fadeJob?.cancel()
         fadeJob = scope.launch {
-            player.volume = 0.05f
-            val fadeDurationMs = (crossfade * 500L).coerceIn(800L, 3000L)
-            val steps = 20
-            val interval = fadeDurationMs / steps
-            for (i in 1..steps) {
-                val vol = (i.toFloat() / steps.toFloat())
-                player.volume = vol.coerceIn(0f, 1f)
-                delay(interval)
+            try {
+                try { player.volume = 0.05f } catch (_: Exception) { return@launch }
+                val fadeDurationMs = (crossfade * 500L).coerceIn(800L, 3000L)
+                val steps = 20
+                val interval = fadeDurationMs / steps
+                for (i in 1..steps) {
+                    val vol = (i.toFloat() / steps.toFloat())
+                    try {
+                        player.volume = vol.coerceIn(0f, 1f)
+                    } catch (_: Exception) {
+                        break
+                    }
+                    delay(interval)
+                }
+                try { player.volume = 1f } catch (_: Exception) {}
+            } finally {
+                fadeJob = null
             }
-            player.volume = 1f
-            fadeJob = null
         }
     }
 
-    fun resetFade(player: Player) {
+    fun cancelFade() {
         fadeJob?.cancel()
         fadeJob = null
-        player.volume = 1f
+    }
+
+    fun resetFade(player: Player) {
+        cancelFade()
+        try { player.volume = 1f } catch (_: Exception) {}
     }
 }

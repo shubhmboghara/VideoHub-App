@@ -15,6 +15,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import kotlin.random.Random
 
 object RecommendationEngine {
+    private const val TAG = "RecommendationEngine"
 
     private val commonStopWords = setOf(
         "the", "and", "a", "an", "in", "on", "at", "for", "with", "about", "against", "between",
@@ -60,7 +61,10 @@ object RecommendationEngine {
             SettingsManager.getUserInterests(context).first()
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
-        } catch (_: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Failed to read user interests for shorts: ${e.message}")
             emptyList()
         }
 
@@ -76,11 +80,19 @@ object RecommendationEngine {
                         try {
                             val items1 = ExtractorHelper.getShortsFeed(interest, maxPages = 2)
                             list.addAll(items1)
-                        } catch (_: Exception) {}
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.util.Log.w(TAG, "Shorts fetch failed for '$interest': ${e.message}")
+                        }
                         try {
                             val items2 = ExtractorHelper.getShortsFeed("$interest shorts", maxPages = 2)
                             list.addAll(items2)
-                        } catch (_: Exception) {}
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.util.Log.w(TAG, "Shorts variant fetch failed for '$interest': ${e.message}")
+                        }
                         list
                     }
                 }
@@ -107,7 +119,10 @@ object RecommendationEngine {
                     async {
                         try {
                             ExtractorHelper.getShortsFeed(query, maxPages = 1)
-                        } catch (_: Exception) {
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.util.Log.w(TAG, "Creator shorts fetch failed for '$query': ${e.message}")
                             emptyList<StreamInfoItem>()
                         }
                     }
@@ -121,7 +136,11 @@ object RecommendationEngine {
             try {
                 val trendingShorts = ExtractorHelper.getShortsFeed("trending", maxPages = 2)
                 collectedShorts.addAll(trendingShorts)
-            } catch (_: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Trending shorts fallback failed: ${e.message}")
+            }
         }
 
         // Deduplicate
@@ -168,7 +187,18 @@ object RecommendationEngine {
             Pair(short, score)
         }.sortedByDescending { it.second }.map { it.first }
 
-        if (ranked.isNotEmpty()) ranked.take(maxItems) else ExtractorHelper.getShortsFeed("trending", maxPages = 3)
+        if (ranked.isNotEmpty()) {
+            ranked.take(maxItems)
+        } else {
+            try {
+                ExtractorHelper.getShortsFeed("trending", maxPages = 3)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Final shorts fallback failed: ${e.message}")
+                emptyList()
+            }
+        }
     }
 
     suspend fun getRecommendedPlaylists(
@@ -188,7 +218,10 @@ object RecommendationEngine {
                 SettingsManager.getUserInterests(context).first()
                     .map { it.trim() }
                     .filter { it.isNotBlank() }
-            } catch (_: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Failed to read user interests for playlists: ${e.message}")
                 emptyList()
             }
 
@@ -282,7 +315,10 @@ object RecommendationEngine {
                                     isMix = seed.isMix || (item.name?.contains("mix", ignoreCase = true) == true)
                                 )
                             }
-                        } catch (_: Exception) {
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.util.Log.w(TAG, "Playlist search failed for '${seed.query}': ${e.message}")
                             emptyList<RecommendedPlaylistInfo>()
                         }
                     }
@@ -297,7 +333,10 @@ object RecommendationEngine {
                 .filter { it.url.isNotBlank() && it.thumbnailUrl.isNotBlank() }
                 .distinctBy { it.url }
                 .take(limit)
-        } catch (_: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "getRecommendedPlaylists failed: ${e.message}")
             emptyList()
         }
     }

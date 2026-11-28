@@ -61,14 +61,12 @@ class DownloadService : Service() {
 
     private fun ensureForegroundStarted() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(
-                    channelId,
-                    "Downloads",
-                    NotificationManager.IMPORTANCE_LOW
-                )
-                notificationManager.createNotificationChannel(channel)
-            }
+            val channel = NotificationChannel(
+                channelId,
+                "Downloads",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            notificationManager.createNotificationChannel(channel)
             val foregroundNotification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("VideHub Downloads")
                 .setContentText("Download service active")
@@ -86,14 +84,22 @@ class DownloadService : Service() {
         }
     }
 
+    private fun notifySafely(id: Int, notification: android.app.Notification) {
+        try {
+            notificationManager.notify(id, notification)
+        } catch (e: SecurityException) {
+            Log.w("DownloadService", "Notification permission denied for id=$id: ${e.message}")
+        } catch (e: RuntimeException) {
+            Log.w("DownloadService", "Failed to post notification id=$id: ${e.message}")
+        }
+    }
+
     private fun stopForegroundSafely() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            } else {
-                stopForeground(true)
-            }
-        } catch (_: Exception) {}
+            androidx.core.app.ServiceCompat.stopForeground(this, androidx.core.app.ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (e: Exception) {
+            Log.w("DownloadService", "stopForeground failed: ${e.message}")
+        }
     }
 
     private fun checkAndStopIfIdle() {
@@ -111,14 +117,12 @@ class DownloadService : Service() {
     override fun onCreate() {
         super.onCreate()
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                channelId,
-                "Downloads",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            notificationManager.createNotificationChannel(channel)
-        }
+        val channel = NotificationChannel(
+            channelId,
+            "Downloads",
+            NotificationManager.IMPORTANCE_LOW
+        )
+        notificationManager.createNotificationChannel(channel)
         ensureForegroundStarted()
     }
 
@@ -199,7 +203,7 @@ class DownloadService : Service() {
             .build()
         
         if (playlistId == null) {
-            notificationManager.notify(currentNotificationId, notification)
+            notifySafely(currentNotificationId, notification)
         }
         com.videhub.utils.DownloadProgressTracker.updateProgress(
             id = currentNotificationId,
@@ -290,18 +294,17 @@ class DownloadService : Service() {
                 }
 
                 val finalFileNameForSave = "${safeTitle}_$finalSuffix"
-                val tempDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                finalFile = File(tempDir, finalFileNameForSave)
+                val tempDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                val targetFile = File(tempDir, finalFileNameForSave)
+                finalFile = targetFile
 
-                downloadWithRetry(streamUrl, finalFile!!, currentNotificationId, safeTitle, playlistId, downloadKey)
+                downloadWithRetry(streamUrl, targetFile, currentNotificationId, safeTitle, playlistId, downloadKey)
 
                 if (playlistId == null) {
                     val notif = NotificationCompat.Builder(this@DownloadService, channelId).setContentTitle(cleanTitle(safeTitle)).setContentText("Finalizing file...").setSmallIcon(android.R.drawable.stat_sys_download).setOngoing(true).setProgress(100, 0, true).build()
-                    notificationManager.notify(currentNotificationId, notif)
+                    notifySafely(currentNotificationId, notif)
                 }
                 com.videhub.utils.DownloadProgressTracker.updateProgress(currentNotificationId, safeTitle, 100, videoId = downloadKey, playlistId = playlistId)
-
-                val finalUri = FileProvider.getUriForFile(this@DownloadService, "$packageName.provider", finalFile!!)
 
                 val openAppIntent = Intent(this@DownloadService, com.videhub.MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -363,14 +366,14 @@ class DownloadService : Service() {
                         playlistIndex = playlistIndex,
                         state = "DONE",
                         progress = 100,
-                        bytesDownloaded = finalFile!!.length(),
-                        totalBytes = finalFile!!.length(),
+                        bytesDownloaded = targetFile.length(),
+                        totalBytes = targetFile.length(),
                         duration = ""
                     )
                 )
 
                 if (playlistId == null) {
-                    notificationManager.notify(currentNotificationId, successNotification)
+                    notifySafely(currentNotificationId, successNotification)
                 } else {
                     notificationManager.cancel(currentNotificationId)
                 }
@@ -408,7 +411,11 @@ class DownloadService : Service() {
                             currentVideoProgress = if (allDone) 100 else 0,
                             currentVideoTitle = null
                         )
-                    } catch (_: Exception) {}
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("DownloadService", "Failed to update playlist progress for $playlistId: ${e.message}")
+                    }
                 }
 
             } catch (e: CancellationException) {
@@ -423,7 +430,9 @@ class DownloadService : Service() {
                     if (playlistId != null) {
                         db.downloadedPlaylistDao().deletePlaylistVideoCrossRef(playlistId, actualVideoId)
                     }
-                } catch (ex: Exception) {}
+                } catch (ex: Exception) {
+                    Log.w("DownloadService", "Failed to clean up cancelled download DB entries: ${ex.message}")
+                }
                 throw e
             } catch (e: Exception) {
                 Log.e("DownloadService", "Error during download", e)
@@ -448,18 +457,17 @@ class DownloadService : Service() {
                             )
                         }
                     }
-                } catch (ex: Exception) {}
+                } catch (ex: Exception) {
+                    Log.w("DownloadService", "Failed to persist FAILED download state: ${ex.message}")
+                }
                 showError(currentNotificationId, friendlyError, playlistId)
             } finally {
                 downloadJobs.remove(currentNotificationId)
                 jobPlaylistMap.remove(currentNotificationId)
                 com.videhub.viewmodel.DownloadViewModel.removeActiveDownload(downloadKey)
-                if (activeDownloads.decrementAndGet() == 0) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                    } else {
-                        stopForeground(true)
-                    }
+                if (activeDownloads.decrementAndGet() <= 0) {
+                    activeDownloads.set(0)
+                    stopForegroundSafely()
                     stopSelf()
                 }
             }
@@ -477,6 +485,8 @@ class DownloadService : Service() {
         repeat(3) { attempt ->
             try {
                 return downloadFileInner(url, dest, notifId, title, playlistId, downloadKey)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: java.net.SocketException) {
                 lastException = e
                 kotlinx.coroutines.delay(1000L * (1 shl attempt))
@@ -485,97 +495,98 @@ class DownloadService : Service() {
                 kotlinx.coroutines.delay(1000L * (1 shl attempt))
             }
         }
-        throw lastException ?: Exception("Download failed - network error")
+        throw lastException ?: java.io.IOException("Download failed - network error")
     }
 
     private suspend fun downloadFileInner(urlString: String, destFile: File, notifId: Int, title: String, playlistId: String?, downloadKey: String) {
         destFile.parentFile?.mkdirs()
         val url = java.net.URL(urlString)
         val connection = url.openConnection() as java.net.HttpURLConnection
-        connection.connectTimeout = 30000
-        connection.readTimeout = 60000
-        connection.setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip")
-        connection.setRequestProperty("Referer", "https://www.youtube.com/")
-        connection.setRequestProperty("Origin", "https://www.youtube.com")
-        connection.setRequestProperty("X-YouTube-Client-Name", "3")
-        connection.setRequestProperty("X-YouTube-Client-Version", "19.09.37")
-        connection.connect()
-
-        if (connection.responseCode !in 200..299)
-            throw RuntimeException("HTTP ${connection.responseCode}")
-
-        val totalBytes = connection.contentLengthLong.coerceAtLeast(1L)
-        val input = connection.inputStream
-        val output = FileOutputStream(destFile)
-        val buffer = ByteArray(8192)
-        var downloaded = 0L
-        var lastNotifUpdate = 0L
-        var count: Int
-
         try {
-            while (input.read(buffer).also { count = it } != -1) {
-                kotlinx.coroutines.yield()
-                output.write(buffer, 0, count)
-                downloaded += count
+            connection.connectTimeout = 30000
+            connection.readTimeout = 60000
+            connection.setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip")
+            connection.setRequestProperty("Referer", "https://www.youtube.com/")
+            connection.setRequestProperty("Origin", "https://www.youtube.com")
+            connection.setRequestProperty("X-YouTube-Client-Name", "3")
+            connection.setRequestProperty("X-YouTube-Client-Version", "19.09.37")
+            connection.connect()
 
-                // Throttled to at most 4 updates per second (250ms)
-                val now = System.currentTimeMillis()
-                if (now - lastNotifUpdate >= 250L) {
-                    lastNotifUpdate = now
-                    val percent = ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
-                    val dlMb = downloaded / (1024 * 1024)
-                    val totalMb = totalBytes / (1024 * 1024)
+            if (connection.responseCode !in 200..299) {
+                throw java.io.IOException("HTTP ${connection.responseCode}")
+            }
 
-                    val db = com.videhub.data.AppDatabase.getDatabase(this@DownloadService)
-                    db.downloadedVideoDao().updateVideoProgress(
-                        videoId = downloadKey,
-                        state = "DOWNLOADING",
-                        progress = percent,
-                        bytesDownloaded = downloaded,
-                        totalBytes = totalBytes
-                    )
+            val totalBytes = connection.contentLengthLong.coerceAtLeast(1L)
+            val buffer = ByteArray(8192)
+            var downloaded = 0L
+            var lastNotifUpdate = 0L
+            var count: Int
 
-                    if (playlistId != null) {
-                        val plVideos = db.downloadedVideoDao().getPlaylistVideosSync(playlistId)
-                        val totalCount = plVideos.size
-                        val readyCount = plVideos.count { it.state == "DONE" }
-                        val overallPercent = if (totalCount > 0) {
-                            (((readyCount * 100) + percent) / totalCount).coerceIn(0, 100)
-                        } else percent
-                        val sumBytes = plVideos.sumOf { if (it.videoId == downloadKey) downloaded else it.bytesDownloaded }
-                        val estTotalBytes = if (totalCount > 0 && totalBytes > 0) {
-                            totalBytes * totalCount
-                        } else sumBytes
+            connection.inputStream.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    while (input.read(buffer).also { count = it } != -1) {
+                        kotlinx.coroutines.yield()
+                        output.write(buffer, 0, count)
+                        downloaded += count
 
-                        db.downloadedPlaylistDao().updatePlaylistProgress(
-                            playlistId = playlistId,
-                            completedCount = readyCount,
-                            progress = overallPercent,
-                            downloadedBytes = sumBytes,
-                            totalBytes = estTotalBytes,
-                            state = "DOWNLOADING",
-                            currentVideoIndex = (readyCount + 1).coerceAtMost(totalCount),
-                            currentVideoProgress = percent,
-                            currentVideoTitle = title
-                        )
+                        // Throttled to at most 4 updates per second (250ms)
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotifUpdate >= 250L) {
+                            lastNotifUpdate = now
+                            val percent = ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
+                            val dlMb = downloaded / (1024 * 1024)
+                            val totalMb = totalBytes / (1024 * 1024)
 
-                        updatePlaylistNotificationProgress(playlistId, notifId, title, percent, readyCount + 1, totalCount)
-                    } else {
-                        updateNotificationProgress(playlistId, notifId, title, percent, dlMb, totalMb)
+                            val db = com.videhub.data.AppDatabase.getDatabase(this@DownloadService)
+                            db.downloadedVideoDao().updateVideoProgress(
+                                videoId = downloadKey,
+                                state = "DOWNLOADING",
+                                progress = percent,
+                                bytesDownloaded = downloaded,
+                                totalBytes = totalBytes
+                            )
+
+                            if (playlistId != null) {
+                                val plVideos = db.downloadedVideoDao().getPlaylistVideosSync(playlistId)
+                                val totalCount = plVideos.size
+                                val readyCount = plVideos.count { it.state == "DONE" }
+                                val overallPercent = if (totalCount > 0) {
+                                    (((readyCount * 100) + percent) / totalCount).coerceIn(0, 100)
+                                } else percent
+                                val sumBytes = plVideos.sumOf { if (it.videoId == downloadKey) downloaded else it.bytesDownloaded }
+                                val estTotalBytes = if (totalCount > 0 && totalBytes > 0) {
+                                    totalBytes * totalCount
+                                } else sumBytes
+
+                                db.downloadedPlaylistDao().updatePlaylistProgress(
+                                    playlistId = playlistId,
+                                    completedCount = readyCount,
+                                    progress = overallPercent,
+                                    downloadedBytes = sumBytes,
+                                    totalBytes = estTotalBytes,
+                                    state = "DOWNLOADING",
+                                    currentVideoIndex = (readyCount + 1).coerceAtMost(totalCount),
+                                    currentVideoProgress = percent,
+                                    currentVideoTitle = title
+                                )
+
+                                updatePlaylistNotificationProgress(playlistId, notifId, title, percent, readyCount + 1, totalCount)
+                            } else {
+                                updateNotificationProgress(playlistId, notifId, title, percent, dlMb, totalMb)
+                            }
+
+                            // Update in-app tracker with byte info
+                            com.videhub.utils.DownloadProgressTracker.updateProgress(
+                                notifId, title, percent,
+                                downloadedBytes = downloaded,
+                                totalBytes = totalBytes
+                            )
+                        }
                     }
-
-                    // Update in-app tracker with byte info
-                    com.videhub.utils.DownloadProgressTracker.updateProgress(
-                        notifId, title, percent,
-                        downloadedBytes = downloaded,
-                        totalBytes = totalBytes
-                    )
+                    output.flush()
                 }
             }
-            output.flush()
         } finally {
-            try { output.close() } catch (_: Exception) {}
-            try { input.close() } catch (_: Exception) {}
             try { connection.disconnect() } catch (_: Exception) {}
         }
     }
@@ -588,14 +599,17 @@ class DownloadService : Service() {
         currentTrackIndex: Int,
         totalCount: Int
     ) {
-        val cancelIntent = Intent(this, DownloadService::class.java).apply {
-            action = "CANCEL_PLAYLIST_$playlistId"
+        val cancelIntent = Intent(this, DownloadCancelReceiver::class.java).apply {
+            action = DownloadCancelReceiver.ACTION_CANCEL_DOWNLOAD
+            putExtra("notificationId", id)
+            putExtra("playlistId", playlistId)
         }
-        val cancelPending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(this, id, cancelIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        } else {
-            PendingIntent.getService(this, id, cancelIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        }
+        val cancelPending = PendingIntent.getBroadcast(
+            this,
+            id,
+            cancelIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
 
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle(cleanTitle(title))
@@ -607,7 +621,7 @@ class DownloadService : Service() {
             .addAction(android.R.drawable.ic_delete, "Cancel", cancelPending)
             .build()
 
-        notificationManager.notify(id, notification)
+        notifySafely(id, notification)
     }
 
     private fun updateNotificationProgress(playlistId: String?,
@@ -617,14 +631,17 @@ class DownloadService : Service() {
         dlMb: Long,
         totalMb: Long
     ) {
-        val cancelIntent = Intent(this, DownloadService::class.java).apply {
-            action = "CANCEL_$id"
+        val cancelIntent = Intent(this, DownloadCancelReceiver::class.java).apply {
+            action = DownloadCancelReceiver.ACTION_CANCEL_DOWNLOAD
+            putExtra("notificationId", id)
+            putExtra("playlistId", playlistId)
         }
-        val cancelPending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(this, id, cancelIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        } else {
-            PendingIntent.getService(this, id, cancelIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        }
+        val cancelPending = PendingIntent.getBroadcast(
+            this,
+            id,
+            cancelIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
 
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle(cleanTitle(title))
@@ -637,20 +654,49 @@ class DownloadService : Service() {
             .addAction(android.R.drawable.ic_delete, "Cancel", cancelPending)
             .build()
 
-        if (playlistId == null) notificationManager.notify(id, notification)
+        if (playlistId == null) notifySafely(id, notification)
     }
 
     private fun cleanTitle(raw: String): String =
         raw.replace("_", " ").replace(Regex("\\s{2,}"), " ").trim()
 
     private fun loadBitmapFromUrl(url: String): android.graphics.Bitmap? {
+        val parsed = runCatching { java.net.URL(url) }.getOrNull() ?: return null
+        if (parsed.protocol != "http" && parsed.protocol != "https") return null
+        var conn: java.net.HttpURLConnection? = null
         return try {
-            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            conn = (parsed.openConnection() as? java.net.HttpURLConnection) ?: return null
             conn.connectTimeout = 5000
             conn.readTimeout = 5000
             conn.connect()
-            android.graphics.BitmapFactory.decodeStream(conn.inputStream)
-        } catch (_: Exception) { null }
+            if (conn.responseCode !in 200..299) return null
+            val bytes = conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                val maxBytes = 4 * 1024 * 1024 // 4 MB cap
+                while (true) {
+                    val n = input.read(buf)
+                    if (n == -1) break
+                    total += n
+                    if (total > maxBytes) return null
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sampleSize = 1
+            while (bounds.outWidth / sampleSize > 512 || bounds.outHeight / sampleSize > 512) {
+                sampleSize *= 2
+            }
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     private fun showError(id: Int, msg: String, playlistId: String?) {
@@ -661,7 +707,7 @@ class DownloadService : Service() {
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setAutoCancel(true)
             .build()
-        if (playlistId == null) notificationManager.notify(id, errNotification)
+        if (playlistId == null) notifySafely(id, errNotification)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

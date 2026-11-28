@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.videhub.audio.EqualizerManager
 import kotlin.math.roundToInt
 
@@ -30,19 +31,19 @@ fun EqualizerBottomSheet(
     mediaPlayer: androidx.media3.common.Player? = null
 ) {
     val context = LocalContext.current
-    val isEnabled by EqualizerManager.isEnabled.collectAsState()
-    val currentPreset by EqualizerManager.currentPreset.collectAsState()
-    val bassStrength by EqualizerManager.bassStrength.collectAsState()
-    val virtualizerStrength by EqualizerManager.virtualizerStrength.collectAsState()
-    val bandLevels by EqualizerManager.bandLevels.collectAsState()
-    val bandFrequencies by EqualizerManager.bandFrequencies.collectAsState()
-    val minBandLevel by EqualizerManager.minBandLevel.collectAsState()
-    val maxBandLevel by EqualizerManager.maxBandLevel.collectAsState()
+    val isEnabled by EqualizerManager.isEnabled.collectAsStateWithLifecycle()
+    val currentPreset by EqualizerManager.currentPreset.collectAsStateWithLifecycle()
+    val bassStrength by EqualizerManager.bassStrength.collectAsStateWithLifecycle()
+    val virtualizerStrength by EqualizerManager.virtualizerStrength.collectAsStateWithLifecycle()
+    val bandLevels by EqualizerManager.bandLevels.collectAsStateWithLifecycle()
+    val bandFrequencies by EqualizerManager.bandFrequencies.collectAsStateWithLifecycle()
+    val minBandLevel by EqualizerManager.minBandLevel.collectAsStateWithLifecycle()
+    val maxBandLevel by EqualizerManager.maxBandLevel.collectAsStateWithLifecycle()
 
-    val currentSpeed by com.videhub.audio.AudioSpeedPitchManager.speed.collectAsState()
-    val currentPitch by com.videhub.audio.AudioSpeedPitchManager.pitch.collectAsState()
-    val activeAudioPreset by com.videhub.audio.AudioSpeedPitchManager.currentPreset.collectAsState()
-    val crossfadeSecs by com.videhub.audio.CrossfadeManager.crossfadeDurationSec.collectAsState()
+    val currentSpeed by com.videhub.audio.AudioSpeedPitchManager.speed.collectAsStateWithLifecycle()
+    val currentPitch by com.videhub.audio.AudioSpeedPitchManager.pitch.collectAsStateWithLifecycle()
+    val activeAudioPreset by com.videhub.audio.AudioSpeedPitchManager.currentPreset.collectAsStateWithLifecycle()
+    val crossfadeSecs by com.videhub.audio.CrossfadeManager.crossfadeDurationSec.collectAsStateWithLifecycle()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -389,14 +390,16 @@ fun EqualizerBottomSheet(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
+                                val safeMin = minBandLevel.toFloat()
+                                val safeMax = if (maxBandLevel > minBandLevel) maxBandLevel.toFloat() else safeMin + 1f
                                 Slider(
-                                    value = currentLevel.toFloat(),
+                                    value = currentLevel.toFloat().coerceIn(safeMin, safeMax),
                                     onValueChange = {
                                         if (!isEnabled) EqualizerManager.setEnabled(true)
                                         EqualizerManager.setBandLevel(band, it.toInt().toShort())
                                     },
-                                    valueRange = minBandLevel.toFloat()..maxBandLevel.toFloat(),
-                                    enabled = isEnabled,
+                                    valueRange = safeMin..safeMax,
+                                    enabled = isEnabled && maxBandLevel > minBandLevel,
                                     colors = SliderDefaults.colors(
                                         thumbColor = MaterialTheme.colorScheme.primary,
                                         activeTrackColor = MaterialTheme.colorScheme.primary,

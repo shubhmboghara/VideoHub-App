@@ -90,8 +90,7 @@ fun OnlinePlaylistScreen(
             )
         }
 
-        if (selectedVideoForDownload != null) {
-            val vid = selectedVideoForDownload!!
+        selectedVideoForDownload?.let { vid ->
             val thumbUrl = vid.thumbnails.firstOrNull()?.url ?: ""
             com.videhub.ui.components.VideoDownloadDialog(
                 videoUrl = vid.url,

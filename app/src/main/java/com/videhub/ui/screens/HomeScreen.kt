@@ -219,12 +219,15 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
-        sharedViewModel.homeScrollStateMap[selectedTab] = Pair(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
-        if (selectedTab == 0) {
-            sharedViewModel.homeScrollIndexCache = listState.firstVisibleItemIndex
-            sharedViewModel.homeScrollOffsetCache = listState.firstVisibleItemScrollOffset
-        }
+    LaunchedEffect(listState, selectedTab) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                sharedViewModel.homeScrollStateMap[selectedTab] = Pair(index, offset)
+                if (selectedTab == 0) {
+                    sharedViewModel.homeScrollIndexCache = index
+                    sharedViewModel.homeScrollOffsetCache = offset
+                }
+            }
     }
 
     DisposableEffect(selectedTab) {
@@ -459,7 +462,8 @@ fun HomeScreen(
                             channelAvatarUrl = null,
                             uploadDate = download.uploadDate,
                             onClick = { _, _, _ ->
-                                val localUri = android.net.Uri.fromFile(java.io.File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), download.fileName)).toString()
+                                val downloadDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                                val localUri = android.net.Uri.fromFile(java.io.File(downloadDir, download.fileName)).toString()
                                 onVideoClick(localUri, download.title, download.thumbnailUrl)
                             },
                             onChannelClick = {}
@@ -533,7 +537,7 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(count = tabs.size, key = { index -> tabs[index] }) { index ->
+                items(count = tabs.size, key = { index -> "tab_${tabs[index]}_$index" }) { index ->
                     val tab = tabs[index]
                     val isSelected = safeSelectedTab == index
                     val isCustom = tab != "All"
@@ -736,13 +740,13 @@ fun HomeScreen(
                         key = { index -> 
                             val v = videos[index]
                             when (v) {
-                                is StreamInfoItem -> v.url ?: "stream_$index"
-                                is com.videhub.data.entity.FeedCacheEntity -> "feed_${v.videoId}"
-                                is com.videhub.data.entity.HistoryEntity -> "hist_${v.videoId}"
-                                is com.videhub.data.entity.WatchLaterEntity -> "wl_${v.videoId}"
-                                is com.videhub.data.entity.LikedVideoEntity -> "liked_${v.videoId}"
-                                is com.videhub.data.entity.DownloadedVideoEntity -> "dl_${v.videoId}"
-                                is com.videhub.data.entity.PlaylistVideoEntity -> "pl_${v.videoId}"
+                                is StreamInfoItem -> "stream_${v.url ?: ""}_$index"
+                                is com.videhub.data.entity.FeedCacheEntity -> "feed_${v.videoId}_$index"
+                                is com.videhub.data.entity.HistoryEntity -> "hist_${v.videoId}_$index"
+                                is com.videhub.data.entity.WatchLaterEntity -> "wl_${v.videoId}_$index"
+                                is com.videhub.data.entity.LikedVideoEntity -> "liked_${v.videoId}_$index"
+                                is com.videhub.data.entity.DownloadedVideoEntity -> "dl_${v.videoId}_$index"
+                                is com.videhub.data.entity.PlaylistVideoEntity -> "pl_${v.videoId}_$index"
                                 else -> "item_$index"
                             }
                         },
@@ -838,7 +842,8 @@ fun HomeScreen(
                                     uploadDate = video.uploadDate,
                                     channelUrl = matchedChannel?.channelId ?: "",
                                     onClick = { _: String, _: String, _: String ->
-                                        val localUri = android.net.Uri.fromFile(java.io.File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), video.fileName)).toString()
+                                        val downloadDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                                        val localUri = android.net.Uri.fromFile(java.io.File(downloadDir, video.fileName)).toString()
                                         onVideoClick(localUri, video.title, video.thumbnailUrl)
                                     },
                                     onChannelClick = onChannelClick

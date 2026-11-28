@@ -98,7 +98,7 @@ fun rememberDataBackupController(
     var selectedImportMode by remember { mutableStateOf(ImportMode.MERGE) }
     var restorePreferencesOnImport by remember { mutableStateOf(true) }
     var lastStatusBanner by remember { mutableStateOf<String?>(null) }
-    var refreshTrigger by remember { mutableStateOf(0) }
+    var refreshTrigger by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
     LaunchedEffect(refreshTrigger) {
         currentSummary = try {
@@ -203,21 +203,25 @@ fun rememberDataBackupController(
                                 showExportDialog = false
                                 if (created != null) {
                                     val (file, _) = created
-                                    val fileUri = FileProvider.getUriForFile(
-                                        context,
-                                        "${context.packageName}.provider",
-                                        file
-                                    )
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/json"
-                                        putExtra(Intent.EXTRA_STREAM, fileUri)
-                                        putExtra(Intent.EXTRA_SUBJECT, "VideoHub Library Backup")
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    try {
+                                        val fileUri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.provider",
+                                            file
+                                        )
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_STREAM, fileUri)
+                                            putExtra(Intent.EXTRA_SUBJECT, "VideoHub Library Backup")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(
+                                            Intent.createChooser(shareIntent, "Send Backup to New Device")
+                                        )
+                                        lastStatusBanner = "Backup file ready to send (${file.name})"
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "No app available to share backup file", Toast.LENGTH_SHORT).show()
                                     }
-                                    context.startActivity(
-                                        Intent.createChooser(shareIntent, "Send Backup to New Device")
-                                    )
-                                    lastStatusBanner = "Backup file ready to send (${file.name})"
                                 } else {
                                     Toast.makeText(context, "Could not prepare backup file", Toast.LENGTH_SHORT).show()
                                 }

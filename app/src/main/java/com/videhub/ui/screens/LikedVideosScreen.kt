@@ -56,7 +56,7 @@ fun LikedVideosScreen(
         if (likedVideos.isEmpty()) return
         val listToPlay = if (shuffle) likedVideos.shuffled() else likedVideos
         com.videhub.QueueManager.clear()
-        val first = listToPlay.first()
+        val first = listToPlay.firstOrNull() ?: return
         for (i in 1 until listToPlay.size) {
             val qItem = listToPlay[i]
             com.videhub.QueueManager.enqueue(

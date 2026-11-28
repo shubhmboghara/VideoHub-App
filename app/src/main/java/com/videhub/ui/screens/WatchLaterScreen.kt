@@ -223,8 +223,8 @@ fun WatchLaterScreen(
         }
         val orderedList = if (shuffle) listToPlay.shuffled() else listToPlay
         QueueManager.clear()
-        val first = orderedList.first()
-        val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        val first = orderedList.firstOrNull() ?: return
+        val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
         val firstFile = File(downloadDir, first.fileName)
         val firstPlayUrl = if (firstFile.exists()) firstFile.absolutePath else first.videoId
 
@@ -283,7 +283,7 @@ fun WatchLaterScreen(
             sortOrder = order
         },
         onVideoClick = { video ->
-            val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
             val targetFile = File(downloadDir, video.fileName)
             val playUrl = if (targetFile.exists()) targetFile.absolutePath else video.videoId
             onVideoClick(playUrl, video.title, video.thumbnailUrl)
@@ -293,7 +293,7 @@ fun WatchLaterScreen(
             Toast.makeText(context, "📻 Radio started", Toast.LENGTH_SHORT).show()
         },
         onPlayNext = { video ->
-            val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
             val targetFile = File(downloadDir, video.fileName)
             val playUrl = if (targetFile.exists()) targetFile.absolutePath else video.videoId
             QueueManager.playNext(
@@ -307,7 +307,7 @@ fun WatchLaterScreen(
             Toast.makeText(context, "Playing next", Toast.LENGTH_SHORT).show()
         },
         onAddToQueue = { video ->
-            val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
             val targetFile = File(downloadDir, video.fileName)
             val playUrl = if (targetFile.exists()) targetFile.absolutePath else video.videoId
             val added = QueueManager.enqueue(

@@ -29,8 +29,9 @@ class FeedRepository(
 ) {
 
     companion object {
+        private const val TAG = "FeedRepository"
         private val sessionSeenUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-        private var globalRefreshCount = 0
+        private val globalRefreshCount = java.util.concurrent.atomic.AtomicInteger(0)
     }
 
     private val commonStopWords = setOf(
@@ -53,16 +54,21 @@ class FeedRepository(
         isRefresh: Boolean = false,
         refreshCount: Int = 0
     ): List<InfoItem> = withContext(Dispatchers.IO) {
-        if (isRefresh) {
-            globalRefreshCount++
+        val latestRefresh = if (isRefresh) {
+            globalRefreshCount.incrementAndGet()
+        } else {
+            globalRefreshCount.get()
         }
-        val currentRefresh = if (refreshCount > 0) refreshCount else globalRefreshCount
+        val currentRefresh = if (refreshCount > 0) refreshCount else latestRefresh
 
         val userInterests = try {
             SettingsManager.getUserInterests(context).first()
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
-        } catch (_: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Failed to read user interests: ${e.message}")
             emptyList()
         }
 
@@ -105,8 +111,8 @@ class FeedRepository(
                         val collected = mutableListOf<StreamInfoItem>()
                         try {
                             if (isRefresh) {
-                                val modIndex1 = Math.abs(currentRefresh + interest.hashCode()) % interestModifiers.size
-                                val modIndex2 = Math.abs(currentRefresh + interest.hashCode() + 3) % interestModifiers.size
+                                val modIndex1 = Math.floorMod(currentRefresh + interest.hashCode(), interestModifiers.size)
+                                val modIndex2 = Math.floorMod(currentRefresh + interest.hashCode() + 3, interestModifiers.size)
                                 val q1 = "$interest ${interestModifiers[modIndex1]}"
                                 val q2 = "$interest ${interestModifiers[modIndex2]}"
 
@@ -230,7 +236,7 @@ class FeedRepository(
             listOf("breaking news today", "world news highlights", "interesting mini documentaries"),
             listOf("viral creative videos", "best internet videos", "popular uploads this week")
         )
-        val activeDiscoveryGroup = discoveryQueries[Math.abs(currentRefresh) % discoveryQueries.size]
+        val activeDiscoveryGroup = discoveryQueries[Math.floorMod(currentRefresh, discoveryQueries.size)]
 
         val trendingVideos = mutableListOf<StreamInfoItem>()
         coroutineScope {
@@ -386,7 +392,11 @@ class FeedRepository(
                 }
                 db.feedCacheDao().clearAll()
                 db.feedCacheDao().insertAll(entities)
-            } catch (_: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Failed to update feed cache: ${e.message}")
+            }
         }
 
         resultList
@@ -477,7 +487,10 @@ class FeedRepository(
             SettingsManager.getUserInterests(context).first()
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
-        } catch (_: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Failed to read user interests for next page: ${e.message}")
             emptyList()
         }
 
@@ -505,7 +518,10 @@ class FeedRepository(
                             val pageQuery = "$interest page $pageNumber"
                             val search = ExtractorHelper.searchYouTube(pageQuery, pages = 1)
                             search.relatedItems.filterIsInstance<StreamInfoItem>()
-                        } catch (_: Exception) {
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.util.Log.w(TAG, "Next page search failed for '$interest': ${e.message}")
                             emptyList<StreamInfoItem>()
                         }
                     }
@@ -517,10 +533,14 @@ class FeedRepository(
         if (collected.size < 15) {
             try {
                 val trendingQueries = listOf("trending videos", "popular videos today", "recommended for you")
-                val q = trendingQueries.getOrElse(pageNumber % trendingQueries.size) { "trending videos" }
+                val q = trendingQueries[Math.floorMod(pageNumber, trendingQueries.size)]
                 val search = ExtractorHelper.searchYouTube(q, pages = 1)
                 search.relatedItems.filterIsInstance<StreamInfoItem>().forEach { addIfNew(it) }
-            } catch (_: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Discovery fallback failed on page $pageNumber: ${e.message}")
+            }
         }
 
         val pageResults = collected.shuffled().take(25)
@@ -604,8 +624,8 @@ class FeedRepository(
             }
 
             val query = if (isRefresh) {
-                val effectiveRefresh = if (refreshCount > 0) refreshCount else globalRefreshCount + 1
-                val idx = Math.abs(effectiveRefresh + tabName.hashCode()) % queryVariants.size
+                val effectiveRefresh = if (refreshCount > 0) refreshCount else globalRefreshCount.get() + 1
+                val idx = Math.floorMod(effectiveRefresh + tabName.hashCode(), queryVariants.size)
                 queryVariants[idx]
             } else {
                 tabName
@@ -638,6 +658,10 @@ class FeedRepository(
         try {
             sessionSeenUrls.clear()
             db.feedCacheDao().clearAll()
-        } catch (_: Exception) {}
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Failed to clear feed cache: ${e.message}")
+        }
     }
 }

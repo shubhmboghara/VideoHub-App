@@ -41,6 +41,17 @@ object ChannelLiveStatusManager {
     private val inFlightChecks = ConcurrentHashMap.newKeySet<String>()
     private val liveCheckSemaphore = kotlinx.coroutines.sync.Semaphore(2)
     private const val CACHE_EXPIRY_MS = 45_000L // 45 seconds
+    private const val MAX_TRACKED_CHANNELS = 300
+
+    private fun recordQueriedChannel(key: String, now: Long) {
+        if (queriedChannels.size >= MAX_TRACKED_CHANNELS) {
+            queriedChannels.entries.removeIf { now - it.value >= CACHE_EXPIRY_MS }
+            if (queriedChannels.size >= MAX_TRACKED_CHANNELS) {
+                queriedChannels.clear()
+            }
+        }
+        queriedChannels[key] = now
+    }
 
     /**
      * Check if a channel currently has an active live stream
@@ -84,6 +95,10 @@ object ChannelLiveStatusManager {
         thumbnailUrl: String,
         viewCount: Long
     ) {
+        if (liveStreamMap.size >= MAX_TRACKED_CHANNELS * 2) {
+            liveStreamMap.clear()
+            _liveChannelKeys.value = emptySet()
+        }
         val stream = ChannelTopLiveStream(videoUrl, title, thumbnailUrl, viewCount)
         val keysToAdd = mutableListOf<String>()
 
@@ -286,6 +301,8 @@ object ChannelLiveStatusManager {
                 item.viewCount = info.viewCount
             }
             stillLive
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             false
         }
@@ -350,9 +367,9 @@ object ChannelLiveStatusManager {
         secondaryChannelUrl: String? = null
     ) {
         val now = System.currentTimeMillis()
-        queriedChannels[normalizeKey(channelUrl)] = now
-        secondaryChannelUrl?.let { queriedChannels[normalizeKey(it)] = now }
-        channelName?.let { queriedChannels[normalizeKey(it)] = now }
+        recordQueriedChannel(normalizeKey(channelUrl), now)
+        secondaryChannelUrl?.let { recordQueriedChannel(normalizeKey(it), now) }
+        channelName?.let { recordQueriedChannel(normalizeKey(it), now) }
 
         val activeStreams = streams.filter { s -> isStreamCurrentlyLive(s) }
 
@@ -392,9 +409,9 @@ object ChannelLiveStatusManager {
         streams: List<StreamInfoItem>
     ): StreamInfoItem? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        queriedChannels[normalizeKey(channelUrl)] = now
-        secondaryChannelUrl?.let { queriedChannels[normalizeKey(it)] = now }
-        channelName?.let { queriedChannels[normalizeKey(it)] = now }
+        recordQueriedChannel(normalizeKey(channelUrl), now)
+        secondaryChannelUrl?.let { recordQueriedChannel(normalizeKey(it), now) }
+        channelName?.let { recordQueriedChannel(normalizeKey(it), now) }
 
         val candidates = streams.filter { isStreamCurrentlyLive(it) }
             .sortedByDescending { it.viewCount }
@@ -436,7 +453,7 @@ object ChannelLiveStatusManager {
         if (!inFlightChecks.add(normKey)) {
             return@withContext getTopLiveStream(channelUrl, channelName)
         }
-        queriedChannels[normKey] = System.currentTimeMillis()
+        recordQueriedChannel(normKey, System.currentTimeMillis())
 
         try {
             liveCheckSemaphore.acquire()
@@ -452,6 +469,8 @@ object ChannelLiveStatusManager {
                 liveCheckSemaphore.release()
             }
             return@withContext getTopLiveStream(channelUrl, channelName)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             return@withContext null
         } finally {

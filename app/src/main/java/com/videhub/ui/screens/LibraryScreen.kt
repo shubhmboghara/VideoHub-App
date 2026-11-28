@@ -222,7 +222,11 @@ fun LibraryScreen(
                         putExtra(Intent.EXTRA_SUBJECT, "VideoHub - Private Video & Music Player")
                         putExtra(Intent.EXTRA_TEXT, shareText)
                     }
-                    context.startActivity(Intent.createChooser(shareIntent, "Share VideoHub"))
+                    try {
+                        context.startActivity(Intent.createChooser(shareIntent, "Share VideoHub"))
+                    } catch (e: Exception) {
+                        android.widget.Toast.makeText(context, "No app available to share", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
             )
             LibraryItemRow(

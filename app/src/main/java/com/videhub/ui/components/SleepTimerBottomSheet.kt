@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import com.videhub.audio.SleepTimerManager
 import kotlin.math.roundToInt
@@ -31,11 +32,11 @@ fun SleepTimerBottomSheet(
     mediaPlayer: Player?,
     onDismiss: () -> Unit
 ) {
-    val remainingSeconds by SleepTimerManager.remainingSeconds.collectAsState()
-    val isEndOfTrack by SleepTimerManager.isEndOfTrackMode.collectAsState()
+    val remainingSeconds by SleepTimerManager.remainingSeconds.collectAsStateWithLifecycle()
+    val isEndOfTrack by SleepTimerManager.isEndOfTrackMode.collectAsStateWithLifecycle()
     val isTimerActive = remainingSeconds != null || isEndOfTrack
 
-    var customMinutes by remember { mutableStateOf(20f) }
+    var customMinutes by remember { androidx.compose.runtime.mutableFloatStateOf(20f) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

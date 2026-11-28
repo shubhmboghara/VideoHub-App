@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -146,9 +147,9 @@ fun MiniPlayer(
 
     // ─── PROGRESS BAR ────────────────────────────────────────
     var progress by remember { mutableFloatStateOf(0f) }
-    val isRestored by com.videhub.MiniPlayerState.isRestoredFromSavedState.collectAsState()
-    val savedPos by com.videhub.MiniPlayerState.lastSavedPosition.collectAsState()
-    val savedDur by com.videhub.MiniPlayerState.lastSavedDuration.collectAsState()
+    val isRestored by com.videhub.MiniPlayerState.isRestoredFromSavedState.collectAsStateWithLifecycle()
+    val savedPos by com.videhub.MiniPlayerState.lastSavedPosition.collectAsStateWithLifecycle()
+    val savedDur by com.videhub.MiniPlayerState.lastSavedDuration.collectAsStateWithLifecycle()
 
     LaunchedEffect(player, isRestored, savedPos, savedDur) {
         while (true) {
@@ -172,7 +173,10 @@ fun MiniPlayer(
                 direction = EdgeDirection.LEFT,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .offset(y = with(density) { (pipOffsetY.value - screenHeightPx / 2).toDp() + pipHeightDp / 2 }),
+                    .offset {
+                        val yPx = (pipOffsetY.value - screenHeightPx / 2f).toInt() + pipHeightDp.roundToPx() / 2
+                        IntOffset(0, yPx)
+                    },
                 onClick = {
                     MiniPlayerGlobalState.state.value = MiniPlayerStateEnum.FloatingPip
                     val targetX = minX
@@ -195,7 +199,10 @@ fun MiniPlayer(
                 direction = EdgeDirection.RIGHT,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .offset(y = with(density) { (pipOffsetY.value - screenHeightPx / 2).toDp() + pipHeightDp / 2 }),
+                    .offset {
+                        val yPx = (pipOffsetY.value - screenHeightPx / 2f).toInt() + pipHeightDp.roundToPx() / 2
+                        IntOffset(0, yPx)
+                    },
                 onClick = {
                     MiniPlayerGlobalState.state.value = MiniPlayerStateEnum.FloatingPip
                     val targetX = maxX
@@ -471,7 +478,7 @@ fun MiniPlayer(
             AndroidView(
                 factory = { ctx ->
                     android.view.LayoutInflater.from(ctx)
-                        .inflate(com.videhub.R.layout.mini_player_view, null, false) as PlayerView
+                        .inflate(com.videhub.R.layout.mini_player_view, android.widget.FrameLayout(ctx), false) as PlayerView
                 },
                 update = { view ->
                     if (view.player != player) {

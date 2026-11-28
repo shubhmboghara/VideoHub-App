@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.videhub.QueueManager
 import com.videhub.PlayQueueItem
 import com.videhub.data.AppDatabase
@@ -49,7 +50,7 @@ fun VideoActionBottomSheet(
     var showDownloadDialog by remember { mutableStateOf(false) }
     var streamInfo by remember { mutableStateOf<org.schabi.newpipe.extractor.stream.StreamInfo?>(null) }
     val autoplayFlow = remember { com.videhub.data.SettingsManager.getAutoplay(context) }
-    val autoplayEnabled by autoplayFlow.collectAsState(initial = true)
+    val autoplayEnabled by autoplayFlow.collectAsStateWithLifecycle(initialValue = true)
 
     if (showDownloadDialog) {
         VideoDownloadDialog(
@@ -216,7 +217,11 @@ fun VideoActionBottomSheet(
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, videoUrl)
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "Share Video"))
+                        try {
+                            context.startActivity(Intent.createChooser(sendIntent, "Share Video"))
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "No app available to share", Toast.LENGTH_SHORT).show()
+                        }
                         onDismiss()
                     }
                 )

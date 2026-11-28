@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.FileOutputStream
 
@@ -26,36 +27,57 @@ class QueueDownloadService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.IO + serviceJob)
     private lateinit var notificationManager: NotificationManager
     private val channelId = "DownloadChannel"
-    private var notificationId = 4000
+    private val nextNotificationId = java.util.concurrent.atomic.AtomicInteger(4000)
+    private val activeQueues = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val FOREGROUND_NOTIFICATION_ID = 10001
 
-    private fun ensureForegroundStarted() {
-        val foregroundNotification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("VideHub Downloads")
-            .setContentText("Queue download service active")
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOngoing(true)
-            .build()
+    private fun notifySafely(id: Int, notification: android.app.Notification) {
+        try {
+            notificationManager.notify(id, notification)
+        } catch (e: SecurityException) {
+            Log.w("QueueDownloadService", "Notification permission denied for id=$id: ${e.message}")
+        } catch (e: RuntimeException) {
+            Log.w("QueueDownloadService", "Failed to post notification id=$id: ${e.message}")
+        }
+    }
 
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            startForeground(FOREGROUND_NOTIFICATION_ID, foregroundNotification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(FOREGROUND_NOTIFICATION_ID, foregroundNotification)
+    private fun stopForegroundSafely() {
+        try {
+            androidx.core.app.ServiceCompat.stopForeground(this, androidx.core.app.ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (e: Exception) {
+            Log.w("QueueDownloadService", "stopForeground failed: ${e.message}")
+        }
+    }
+
+    private fun ensureForegroundStarted() {
+        try {
+            val foregroundNotification = NotificationCompat.Builder(this, channelId)
+                .setContentTitle("VideHub Downloads")
+                .setContentText("Queue download service active")
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setOngoing(true)
+                .build()
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                startForeground(FOREGROUND_NOTIFICATION_ID, foregroundNotification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(FOREGROUND_NOTIFICATION_ID, foregroundNotification)
+            }
+        } catch (e: Exception) {
+            Log.e("QueueDownloadService", "Unable to start foreground: ${e.message}", e)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            val channel = android.app.NotificationChannel(
-                channelId,
-                "Downloads",
-                android.app.NotificationManager.IMPORTANCE_LOW
-            )
-            notificationManager.createNotificationChannel(channel)
-        }
+        val channel = android.app.NotificationChannel(
+            channelId,
+            "Downloads",
+            android.app.NotificationManager.IMPORTANCE_LOW
+        )
+        notificationManager.createNotificationChannel(channel)
         ensureForegroundStarted()
     }
 
@@ -63,8 +85,10 @@ class QueueDownloadService : Service() {
         ensureForegroundStarted()
 
         if (intent == null) {
-            stopForeground(true)
-            stopSelf()
+            if (activeQueues.get() == 0) {
+                stopForegroundSafely()
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
 
@@ -72,13 +96,15 @@ class QueueDownloadService : Service() {
         val titles = intent.getStringArrayListExtra("titles")
 
         if (urls == null || titles == null || urls.isEmpty() || titles.isEmpty() || urls.size != titles.size) {
-            stopForeground(true)
-            stopSelf(startId)
+            if (activeQueues.get() == 0) {
+                stopForegroundSafely()
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
 
-        notificationId++
-        val currentNotificationId = notificationId
+        val currentNotificationId = nextNotificationId.incrementAndGet()
+        activeQueues.incrementAndGet()
 
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Queue Download")
@@ -90,7 +116,7 @@ class QueueDownloadService : Service() {
 
         ensureForegroundStarted()
         
-        notificationManager.notify(currentNotificationId, notification)
+        notifySafely(currentNotificationId, notification)
         com.videhub.utils.DownloadProgressTracker.updateProgress(currentNotificationId, "Queue Download", -1)
 
         serviceScope.launch {
@@ -115,7 +141,7 @@ class QueueDownloadService : Service() {
                         if (stream != null && stream.content != null) {
                             val suffix = "${stream.resolution}.mp4"
                             val finalFileName = "${safeTitle}_$suffix"
-                            val tempDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                            val tempDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
                             val finalFile = File(tempDir, finalFileName)
                             
                             downloadWithRetry(stream.content ?: "", finalFile)
@@ -144,7 +170,11 @@ class QueueDownloadService : Service() {
                                     description = info.description?.content,
                                     subtitlesJson = subArr.toString()
                                 )
-                            } catch (e: Exception) {}
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w("QueueDownloadService", "Could not save captions for $url: ${e.message}")
+                            }
                             
                             var finalUri: android.net.Uri? = null
                             
@@ -237,21 +267,21 @@ class QueueDownloadService : Service() {
                     .setAutoCancel(true)
                     .build()
 
-                notificationManager.notify(currentNotificationId, successNotification)
+                notifySafely(currentNotificationId, successNotification)
 
             } catch (e: CancellationException) {
-                Log.e("QueueDownloadService", "Download cancelled")
+                Log.w("QueueDownloadService", "Download cancelled")
                 notificationManager.cancel(currentNotificationId)
                 throw e
             } catch (e: Exception) {
                 Log.e("QueueDownloadService", "Error during queue download", e)
             } finally {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                } else {
-                    stopForeground(true)
+                com.videhub.utils.DownloadProgressTracker.removeDownload(currentNotificationId)
+                if (activeQueues.decrementAndGet() <= 0) {
+                    activeQueues.set(0)
+                    stopForegroundSafely()
+                    stopSelf(startId)
                 }
-                stopSelf(startId)
             }
         }
 
@@ -263,6 +293,8 @@ class QueueDownloadService : Service() {
         repeat(3) { attempt ->
             try {
                 return downloadFileInner(url, dest)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: java.net.SocketException) {
                 lastException = e
                 kotlinx.coroutines.delay(1000L * (1 shl attempt))
@@ -274,38 +306,41 @@ class QueueDownloadService : Service() {
         throw lastException ?: Exception("Download failed - network error")
     }
 
-    private fun downloadFileInner(urlString: String, destFile: File) {
+    private suspend fun downloadFileInner(urlString: String, destFile: File) {
         destFile.parentFile?.mkdirs()
-        
+
         val url = java.net.URL(urlString)
         val connection = url.openConnection() as java.net.HttpURLConnection
-        connection.connectTimeout = 30000
-        connection.readTimeout = 60000
-        connection.setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip")
-        connection.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
-        connection.setRequestProperty("Referer", "https://www.youtube.com/")
-        connection.setRequestProperty("Origin", "https://www.youtube.com")
-        connection.setRequestProperty("X-YouTube-Client-Name", "3")
-        connection.setRequestProperty("X-YouTube-Client-Version", "19.09.37")
-        
-        connection.connect()
-        
-        if (connection.responseCode !in 200..299) {
-            throw RuntimeException("HTTP Error ${connection.responseCode} for $urlString")
-        }
-        
-        val input = connection.inputStream
-        val output = FileOutputStream(destFile)
+        try {
+            connection.connectTimeout = 30000
+            connection.readTimeout = 60000
+            connection.setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip")
+            connection.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            connection.setRequestProperty("Referer", "https://www.youtube.com/")
+            connection.setRequestProperty("Origin", "https://www.youtube.com")
+            connection.setRequestProperty("X-YouTube-Client-Name", "3")
+            connection.setRequestProperty("X-YouTube-Client-Version", "19.09.37")
 
-        val data = ByteArray(4096)
-        var count: Int
-        while (input.read(data).also { count = it } != -1) {
-            output.write(data, 0, count)
+            connection.connect()
+
+            if (connection.responseCode !in 200..299) {
+                throw java.io.IOException("HTTP Error ${connection.responseCode} for $urlString")
+            }
+
+            connection.inputStream.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    val data = ByteArray(8192)
+                    var count: Int
+                    while (input.read(data).also { count = it } != -1) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        output.write(data, 0, count)
+                    }
+                    output.flush()
+                }
+            }
+        } finally {
+            connection.disconnect()
         }
-        output.flush()
-        output.close()
-        input.close()
-        connection.disconnect()
     }
     
     private fun updateNotification(id: Int, title: String, text: String, ongoing: Boolean) {
@@ -320,13 +355,13 @@ class QueueDownloadService : Service() {
             com.videhub.utils.DownloadProgressTracker.updateProgress(id, title, -1)
         } else {
             com.videhub.utils.DownloadProgressTracker.updateProgress(id, title, 100, isComplete = true)
-            kotlinx.coroutines.GlobalScope.launch {
+            serviceScope.launch {
                 kotlinx.coroutines.delay(3000)
                 com.videhub.utils.DownloadProgressTracker.removeDownload(id)
             }
         }
 
-        notificationManager.notify(id, builder.build())
+        notifySafely(id, builder.build())
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

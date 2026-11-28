@@ -146,6 +146,17 @@ fun ClickableDescriptionText(
 }
 
 /**
+ * Validates that a URL uses an allowed web scheme (http or https) and has a host.
+ */
+fun isSafeExternalUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isISOControl() }) return false
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase()
+    return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+}
+
+/**
  * Safely opens a URL in a browser or external app
  */
 fun openUrlSafely(
@@ -155,8 +166,13 @@ fun openUrlSafely(
 ) {
     try {
         var cleanUrl = url.trim()
-        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+        val parsedScheme = runCatching { Uri.parse(cleanUrl).scheme?.lowercase() }.getOrNull()
+        if (parsedScheme == null) {
             cleanUrl = "https://$cleanUrl"
+        }
+        if (!isSafeExternalUrl(cleanUrl)) {
+            Toast.makeText(context, "Unsupported link scheme", Toast.LENGTH_SHORT).show()
+            return
         }
         
         if (uriHandler != null) {

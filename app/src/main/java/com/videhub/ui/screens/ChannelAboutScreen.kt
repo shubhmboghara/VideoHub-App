@@ -84,6 +84,8 @@ fun ChannelAboutScreen(
                 sharedViewModel.channelInfoCache = fetchedInfo
                 sharedViewModel.channelAboutInfoCache = fetchedAbout
                 sharedViewModel.currentChannelId = effectiveChannelId
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (info == null) {
                     errorMessage = com.videhub.utils.NetworkUtils.getFriendlyErrorMessage(
@@ -159,7 +161,11 @@ fun ChannelAboutScreen(
                                             type = "text/plain"
                                         }
                                         val shareIntent = android.content.Intent.createChooser(sendIntent, "Share channel")
-                                        context.startActivity(shareIntent)
+                                        try {
+                                            context.startActivity(shareIntent)
+                                        } catch (e: Exception) {
+                                            android.widget.Toast.makeText(context, "No app available to share", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 }
                             )
@@ -180,9 +186,10 @@ fun ChannelAboutScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            val currentInfo = info
             if (isLoading) {
                 com.videhub.ui.components.ChannelAboutShimmer()
-            } else if (info == null) {
+            } else if (currentInfo == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -196,7 +203,7 @@ fun ChannelAboutScreen(
                     )
                 }
             } else {
-                val nonNullInfo = info!!
+                val nonNullInfo = currentInfo
                 val currentAbout = aboutInfo
 
                 Column(

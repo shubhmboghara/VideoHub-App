@@ -9,6 +9,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -50,8 +52,27 @@ fun ExoPlayerView(
         }
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
     Box(
-        modifier = modifier.clipToBounds()
+        modifier = modifier
+            .clipToBounds()
+            .onGloballyPositioned { coords ->
+                val bounds = coords.boundsInWindow()
+                val rect = android.graphics.Rect(
+                    bounds.left.toInt(),
+                    bounds.top.toInt(),
+                    bounds.right.toInt(),
+                    bounds.bottom.toInt()
+                )
+                if (!rect.isEmpty && rect != com.videhub.PipState.sourceRectHint) {
+                    com.videhub.PipState.sourceRectHint = rect
+                    var ctx: android.content.Context? = context
+                    while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+                        ctx = ctx.baseContext
+                    }
+                    com.videhub.PipState.applyPipParams(ctx as? android.app.Activity)
+                }
+            }
     ) {
         AndroidView(
             modifier = Modifier
@@ -64,7 +85,7 @@ fun ExoPlayerView(
                 },
             factory = { ctx ->
                 (android.view.LayoutInflater.from(ctx)
-                    .inflate(com.videhub.R.layout.video_player_view, null, false) as PlayerView).apply {
+                    .inflate(com.videhub.R.layout.video_player_view, android.widget.FrameLayout(ctx), false) as PlayerView).apply {
                     useController = false
                     player = mediaPlayer
                     useArtwork = false

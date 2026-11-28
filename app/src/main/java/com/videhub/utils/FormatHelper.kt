@@ -1,22 +1,33 @@
 package com.videhub.utils
 
-import java.time.Instant
-import java.time.ZoneId
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
+import java.util.concurrent.ConcurrentHashMap
 
 object FormatHelper {
-    private val titleCache = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val dateCache = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val countCache = java.util.concurrent.ConcurrentHashMap<Long, String>()
-    
+    private const val MAX_CACHE_ENTRIES = 500
+    private val titleCache = ConcurrentHashMap<String, String>()
+    private val countCache = ConcurrentHashMap<Long, String>()
+    private val subCountCache = ConcurrentHashMap<Long, String>()
+
     private val spacesRegex = Regex("\\s+")
 
+    private inline fun <K, V> getOrPutBounded(
+        cache: ConcurrentHashMap<K, V>,
+        key: K,
+        compute: () -> V
+    ): V {
+        cache[key]?.let { return it }
+        if (cache.size >= MAX_CACHE_ENTRIES) {
+            cache.clear()
+        }
+        val computed = compute()
+        cache[key] = computed
+        return computed
+    }
+
     fun cleanDisplayTitle(rawTitle: String): String {
-        return titleCache.getOrPut(rawTitle) {
+        return getOrPutBounded(titleCache, rawTitle) {
             rawTitle
-                .replace("_", " ")  // underscores → spaces
+                .replace("_", " ")  // underscores -> spaces
                 .replace(spacesRegex, " ") // collapse multiple spaces
                 .trim()
         }
@@ -26,7 +37,7 @@ object FormatHelper {
         if (count < 0) return ""
         if (count < 1_000) return count.toString()
         val formatFn = { value: Double, suffix: String ->
-            val formatted = when {
+            when {
                 suffix == "k" && value >= 10.0 -> String.format(java.util.Locale.US, "%.0f", value) + suffix
                 suffix == "m" && value >= 100.0 -> String.format(java.util.Locale.US, "%.0f", value) + suffix
                 suffix == "b" && value >= 100.0 -> String.format(java.util.Locale.US, "%.0f", value) + suffix
@@ -39,9 +50,8 @@ object FormatHelper {
                     }
                 }
             }
-            formatted
         }
-        return countCache.getOrPut(count) { 
+        return getOrPutBounded(countCache, count) {
             when {
                 count >= 1_000_000_000 -> formatFn(count / 1_000_000_000.0, "b")
                 count >= 1_000_000 -> formatFn(count / 1_000_000.0, "m")
@@ -50,12 +60,10 @@ object FormatHelper {
             }
         }
     }
-    
-    private val subCountCache = java.util.concurrent.ConcurrentHashMap<Long, String>()
-    
+
     fun formatSubscriberCount(count: Long): String {
         if (count < 0) return ""
-        return subCountCache.getOrPut(count) {
+        return getOrPutBounded(subCountCache, count) {
             val countText = formatCount(count)
             if (count == 1L) "$countText subscriber" else "$countText subscribers"
         }
@@ -75,11 +83,10 @@ object FormatHelper {
 
     fun formatDate(dateString: String?): String {
         if (dateString.isNullOrBlank()) return ""
-        return dateCache.getOrPut(dateString) {
-            if (!dateString.contains("T") && !dateString.startsWith("DateWrapper")) {
-                return@getOrPut dateString
-            }
-        try {
+        if (!dateString.contains("T") && !dateString.startsWith("DateWrapper")) {
+            return dateString
+        }
+        return try {
             var isoString = dateString
             if (dateString.startsWith("DateWrapper{instant=")) {
                 isoString = dateString.substringAfter("instant=").substringBefore(",").trimEnd('}')
@@ -88,8 +95,8 @@ object FormatHelper {
             val now = java.time.Instant.now()
             val diff = java.time.Duration.between(instant, now)
             val seconds = diff.seconds
-            
-            return when {
+
+            when {
                 seconds < 60 -> "just now"
                 seconds < 3600 -> {
                     val mins = seconds / 60
@@ -112,9 +119,8 @@ object FormatHelper {
                     if (years == 1L) "1 year ago" else "$years years ago"
                 }
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             dateString
-        }
         }
     }
 }

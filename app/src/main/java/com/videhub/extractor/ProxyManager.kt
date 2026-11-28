@@ -68,13 +68,16 @@ object ProxyManager {
     fun getSavedProxy(): ProxyConfig? {
         if (!isProxyEnabled()) return null
         val p = prefs ?: return null
-        val host = p.getString(KEY_HOST, "") ?: return null
+        val host = p.getString(KEY_HOST, "")?.trim() ?: return null
         val port = p.getInt(KEY_PORT, 0)
-        if (host.isEmpty() || port == 0) return null
+        if (host.isEmpty() || port !in 1..65535) return null
+        val proxyType = runCatching {
+            Proxy.Type.valueOf(p.getString(KEY_TYPE, "HTTP") ?: "HTTP")
+        }.getOrDefault(Proxy.Type.HTTP)
         return ProxyConfig(
             host = host,
             port = port,
-            type = Proxy.Type.valueOf(p.getString(KEY_TYPE, "HTTP") ?: "HTTP"),
+            type = proxyType,
             username = p.getString(KEY_USERNAME, "") ?: "",
             password = p.getString(KEY_PASSWORD, "") ?: ""
         )
@@ -82,27 +85,61 @@ object ProxyManager {
 
     // Rotate to next free proxy
     fun getNextFreeProxy(): ProxyConfig {
-        val index = currentProxyIndex.getAndIncrement()
+        val index = currentProxyIndex.getAndIncrement() and Int.MAX_VALUE
         val proxy = FREE_PROXIES[index % FREE_PROXIES.size]
         return proxy
     }
 
-    // Build OkHttpClient with proxy support
+    private val clientLock = Any()
+    @Volatile
+    private var cachedDirectClient: OkHttpClient? = null
+    @Volatile
+    private var cachedProxyConfig: ProxyConfig? = null
+    @Volatile
+    private var cachedProxyClient: OkHttpClient? = null
+
+    // Build or reuse OkHttpClient with proxy support to avoid thread/socket pool leaks
     fun buildClient(config: ProxyConfig? = getSavedProxy()): OkHttpClient {
+        if (config == null || config.host.isBlank() || config.port !in 1..65535) {
+            cachedDirectClient?.let { return it }
+            return synchronized(clientLock) {
+                cachedDirectClient ?: createOkHttpClient(null).also { cachedDirectClient = it }
+            }
+        }
+        if (cachedProxyConfig == config) {
+            cachedProxyClient?.let { return it }
+        }
+        return synchronized(clientLock) {
+            val existing = cachedProxyClient
+            if (cachedProxyConfig == config && existing != null) {
+                existing
+            } else {
+                createOkHttpClient(config).also {
+                    cachedProxyConfig = config
+                    cachedProxyClient = it
+                }
+            }
+        }
+    }
+
+    private fun createOkHttpClient(config: ProxyConfig?): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
 
-        if (config != null) {
+        if (config != null && config.host.isNotBlank() && config.port in 1..65535) {
             val proxy = Proxy(config.type, InetSocketAddress(config.host, config.port))
             builder.proxy(proxy)
 
-            // Add auth if proxy requires username/password
+            // Add auth if proxy requires username/password (guarded against infinite 407 retry loops)
             if (config.username.isNotEmpty() && config.password.isNotEmpty()) {
                 builder.proxyAuthenticator(object : Authenticator {
                     override fun authenticate(route: Route?, response: Response): Request? {
+                        if (response.request.header("Proxy-Authorization") != null) {
+                            return null // Credentials already tried and rejected; abort retry loop
+                        }
                         val credential = Credentials.basic(config.username, config.password)
                         return response.request.newBuilder()
                             .header("Proxy-Authorization", credential)

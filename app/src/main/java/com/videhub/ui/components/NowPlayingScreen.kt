@@ -240,9 +240,9 @@ fun NowPlayingScreen(
     var showEqualizerSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
 
-    val isEqEnabled by com.videhub.audio.EqualizerManager.isEnabled.collectAsState()
-    val sleepTimerSecs by com.videhub.audio.SleepTimerManager.remainingSeconds.collectAsState()
-    val isSleepTimerEndOfTrack by com.videhub.audio.SleepTimerManager.isEndOfTrackMode.collectAsState()
+    val isEqEnabled by com.videhub.audio.EqualizerManager.isEnabled.collectAsStateWithLifecycle()
+    val sleepTimerSecs by com.videhub.audio.SleepTimerManager.remainingSeconds.collectAsStateWithLifecycle()
+    val isSleepTimerEndOfTrack by com.videhub.audio.SleepTimerManager.isEndOfTrackMode.collectAsStateWithLifecycle()
 
     Box(
         modifier = Modifier

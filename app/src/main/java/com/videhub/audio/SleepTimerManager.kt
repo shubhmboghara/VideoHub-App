@@ -38,7 +38,7 @@ object SleepTimerManager {
                 // Gentle fade out in the last 30 seconds
                 if (currentSec in 1..30) {
                     val fadeVol = (currentSec / 30f).coerceIn(0.05f, 1f)
-                    activePlayer?.volume = fadeVol
+                    try { activePlayer?.volume = fadeVol } catch (_: Exception) {}
                 }
             }
 
@@ -70,14 +70,16 @@ object SleepTimerManager {
             }
         }
         endOfTrackListener = listener
-        player.addListener(listener)
+        try {
+            player.addListener(listener)
+        } catch (_: Exception) {}
     }
 
     fun addFiveMinutes() {
         val current = _remainingSeconds.value ?: 0
         val newTime = current + 300
         _remainingSeconds.value = newTime
-        activePlayer?.volume = 1.0f // Restore volume if it was fading out
+        try { activePlayer?.volume = 1.0f } catch (_: Exception) {}
 
         // If timer job was already finished or null, restart countdown
         if (timerJob == null || timerJob?.isActive != true) {
@@ -89,7 +91,7 @@ object SleepTimerManager {
                     _remainingSeconds.value = currentSec
                     if (currentSec in 1..30) {
                         val fadeVol = (currentSec / 30f).coerceIn(0.05f, 1f)
-                        activePlayer?.volume = fadeVol
+                        try { activePlayer?.volume = fadeVol } catch (_: Exception) {}
                     }
                 }
                 onTimerExpired()
@@ -102,11 +104,11 @@ object SleepTimerManager {
         timerJob = null
 
         endOfTrackListener?.let { listener ->
-            activePlayer?.removeListener(listener)
+            try { activePlayer?.removeListener(listener) } catch (_: Exception) {}
         }
         endOfTrackListener = null
 
-        activePlayer?.volume = 1.0f
+        try { activePlayer?.volume = 1.0f } catch (_: Exception) {}
         activePlayer = null
 
         _remainingSeconds.value = null
@@ -117,8 +119,8 @@ object SleepTimerManager {
         try {
             activePlayer?.pause()
             activePlayer?.volume = 1.0f
-        } catch (e: Exception) {
-            // Ignore
+        } catch (_: Exception) {
+            // Player may already be released
         }
         cancelTimer()
     }
@@ -127,6 +129,6 @@ object SleepTimerManager {
         val secs = _remainingSeconds.value ?: return if (_isEndOfTrackMode.value) "End of track" else ""
         val mins = secs / 60
         val remainingSecs = secs % 60
-        return String.format("%02d:%02d", mins, remainingSecs)
+        return String.format(java.util.Locale.US, "%02d:%02d", mins, remainingSecs)
     }
 }

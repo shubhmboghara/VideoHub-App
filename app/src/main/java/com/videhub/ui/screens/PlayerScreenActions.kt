@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -64,11 +65,11 @@ fun PlayerScreenActions(
     var isInWatchLater by remember(isInWatchLaterInitial) { mutableStateOf(isInWatchLaterInitial) }
     var autoplayEnabled by remember(autoplayEnabledInitial) { mutableStateOf(autoplayEnabledInitial) }
 
-    val isEqEnabled by EqualizerManager.isEnabled.collectAsState()
-    val sleepSeconds by SleepTimerManager.remainingSeconds.collectAsState()
-    val isEndOfTrack by SleepTimerManager.isEndOfTrackMode.collectAsState()
+    val isEqEnabled by EqualizerManager.isEnabled.collectAsStateWithLifecycle()
+    val sleepSeconds by SleepTimerManager.remainingSeconds.collectAsStateWithLifecycle()
+    val isEndOfTrack by SleepTimerManager.isEndOfTrackMode.collectAsStateWithLifecycle()
     val isSleepActive = sleepSeconds != null || isEndOfTrack
-    val isRadioActive by com.videhub.audio.RadioManager.isRadioActive.collectAsState()
+    val isRadioActive by com.videhub.audio.RadioManager.isRadioActive.collectAsStateWithLifecycle()
 
     Row(
         modifier = Modifier
@@ -257,7 +258,11 @@ fun PlayerScreenActions(
                     type = "text/plain"
                     putExtra(android.content.Intent.EXTRA_TEXT, videoUrl)
                 }
-                context.startActivity(android.content.Intent.createChooser(sendIntent, "Share Video"))
+                try {
+                    context.startActivity(android.content.Intent.createChooser(sendIntent, "Share Video"))
+                } catch (e: Exception) {
+                    Toast.makeText(context, "No app available to share", Toast.LENGTH_SHORT).show()
+                }
             }
         )
         ActionChipItem(

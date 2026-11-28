@@ -18,13 +18,13 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VideoHub:PlaybackWakeLock")
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VideoHub:PlaybackWakeLock")
 
         val session = MediaSessionManager.getOrCreateSession(this)
         val player = session.player
 
-        playerListener = object : Player.Listener {
+        val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
                     if (wakeLock?.isHeld == false) {
@@ -44,45 +44,16 @@ class PlaybackService : MediaSessionService() {
                     }
                 }
             }
-
-            override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) {
-                    val ctx = applicationContext
-                    val currentRepeatMode = player.repeatMode
-                    val tempLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VideoHub:ServiceEndedWakeLock")
-                    try {
-                        tempLock.acquire(30000)
-                    } catch (e: Exception) {}
-
-                    CoroutineScope(Dispatchers.Main).launch {
-                        try {
-                            val (isAutoplayEnabled, isLoopEnabled) = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                val autoplay = com.videhub.data.SettingsManager.getAutoplay(ctx).firstOrNull() ?: true
-                                val loop = com.videhub.data.SettingsManager.getLoopVideo(ctx).firstOrNull() ?: false
-                                autoplay to loop
-                            }
-                            val isRepeatActive = isLoopEnabled || (currentRepeatMode == Player.REPEAT_MODE_ONE)
-                            if (isRepeatActive) {
-                                player.seekTo(0)
-                                player.play()
-                            } else {
-                                BackgroundAutoplayHandler.handleAutoplay(ctx, player, isAutoplayEnabled) {
-                                    com.videhub.QueueManager.getNextVideo()
-                                }
-                            }
-                        } finally {
-                            if (tempLock.isHeld) tempLock.release()
-                        }
-                    }
-                }
-            }
         }
+        playerListener = listener
+        player.addListener(listener)
 
-        player.addListener(playerListener!!)
         if (player.isPlaying && wakeLock?.isHeld == false) {
             try {
                 wakeLock?.acquire(24 * 60 * 60 * 1000L)
-            } catch (e: Exception) {}
+            } catch (e: Exception) {
+                android.util.Log.w("PlaybackService", "Initial WakeLock acquire failed: ${e.message}")
+            }
         }
     }
 
@@ -96,47 +67,66 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val session = MediaSessionManager.getOrCreateSession(this)
-        val player = session.player
+        val session = MediaSessionManager.peekSession()
+        val player = session?.player
 
         // Save current playback state so that whenever user returns, everything is remembered
         MediaSessionManager.saveCurrentPlaybackSnapshot(applicationContext)
 
         // Only stop if playback is truly ended or empty (no media item loaded)
-        if ((player.playbackState == Player.STATE_IDLE && player.mediaItemCount == 0) || player.playbackState == Player.STATE_ENDED) {
+        if (player == null || (player.playbackState == Player.STATE_IDLE && player.mediaItemCount == 0) || player.playbackState == Player.STATE_ENDED) {
             val exoPlayer = player as? androidx.media3.exoplayer.ExoPlayer
-            player.stop()
-            player.clearMediaItems()
-            exoPlayer?.setWakeMode(androidx.media3.common.C.WAKE_MODE_NONE)
+            try {
+                player?.stop()
+                player?.clearMediaItems()
+                exoPlayer?.setWakeMode(androidx.media3.common.C.WAKE_MODE_NONE)
+            } catch (e: Exception) {
+                android.util.Log.w("PlaybackService", "Player cleanup in onTaskRemoved failed: ${e.message}")
+            }
             if (wakeLock?.isHeld == true) {
                 try {
                     wakeLock?.release()
-                } catch (e: Exception) {}
+                } catch (e: Exception) {
+                    android.util.Log.w("PlaybackService", "WakeLock release in onTaskRemoved failed: ${e.message}")
+                }
             }
             MediaSessionManager.release()
             stopSelf()
-        } else {
-            // Keep the media session active and notification visible with controls so user can resume anytime!
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        val session = MediaSessionManager.getOrCreateSession(this)
-        val player = session.player
-        playerListener?.let { player.removeListener(it) }
+        val session = MediaSessionManager.peekSession()
+        val player = session?.player
+        val listener = playerListener
+        if (player != null && listener != null) {
+            try {
+                player.removeListener(listener)
+            } catch (e: Exception) {
+                android.util.Log.w("PlaybackService", "Failed to remove player listener: ${e.message}")
+            }
+        }
         playerListener = null
 
         if (wakeLock?.isHeld == true) {
             try {
                 wakeLock?.release()
-            } catch (e: Exception) {}
+            } catch (e: Exception) {
+                android.util.Log.w("PlaybackService", "WakeLock release in onDestroy failed: ${e.message}")
+            }
         }
         wakeLock = null
 
-        val exoPlayer = player as? androidx.media3.exoplayer.ExoPlayer
-        player.stop()
-        exoPlayer?.setWakeMode(androidx.media3.common.C.WAKE_MODE_NONE)
+        if (player != null) {
+            val exoPlayer = player as? androidx.media3.exoplayer.ExoPlayer
+            try {
+                player.stop()
+                exoPlayer?.setWakeMode(androidx.media3.common.C.WAKE_MODE_NONE)
+            } catch (e: Exception) {
+                android.util.Log.w("PlaybackService", "Player stop in onDestroy failed: ${e.message}")
+            }
+        }
         MediaSessionManager.release()
         super.onDestroy()
     }

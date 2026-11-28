@@ -31,20 +31,38 @@ object MediaSessionManager {
     private var prefetchJob: kotlinx.coroutines.Job? = null
     private var lastPrefetchedMediaId: String? = null
     
+    private var sessionJob = kotlinx.coroutines.SupervisorJob()
+    private var mainScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main + sessionJob)
+    private var ioScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + sessionJob)
+
+    private fun ensureScopesActive() {
+        if (!sessionJob.isActive) {
+            sessionJob = kotlinx.coroutines.SupervisorJob()
+            mainScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main + sessionJob)
+            ioScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + sessionJob)
+        }
+    }
+
+    fun peekSession(): MediaSession? = mediaSession
+
     private fun updateIsPlayingState() {
         val p = player ?: return
         val isActuallyPlaying = !androidx.media3.common.util.Util.shouldShowPlayButton(p)
         _isPlaying.value = isActuallyPlaying
     }
+    // Initialized strictly with context.applicationContext and cleared in release(); never holds an Activity.
+    @android.annotation.SuppressLint("StaticFieldLeak")
     var trackSelector: androidx.media3.exoplayer.trackselection.DefaultTrackSelector? = null
         private set
     var dataSourceFactory: androidx.media3.datasource.DataSource.Factory? = null
         private set
 
+    @Synchronized
     fun getOrCreatePlayer(context: Context): androidx.media3.common.Player {
         val ctx = context.applicationContext
-        if (wrappedPlayer != null) return wrappedPlayer!!
-        if (player == null) {
+        wrappedPlayer?.let { return it }
+        ensureScopesActive()
+        val activeExoPlayer = player ?: run {
             val okHttpClient = com.videhub.extractor.ExtractorHelper.buildClient()
             val httpDsf = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okHttpClient)
                 .setUserAgent("com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip")
@@ -56,16 +74,16 @@ object MediaSessionManager {
                     )
                 )
             val dsf = androidx.media3.datasource.DefaultDataSource.Factory(ctx, httpDsf)
-            
-            if (simpleCache == null) {
+
+            val cache = simpleCache ?: run {
                 val cacheDir = File(ctx.cacheDir, "media_cache")
                 val evictor = LeastRecentlyUsedCacheEvictor(200 * 1024 * 1024) // 200MB max cache
                 val databaseProvider = StandaloneDatabaseProvider(ctx)
-                simpleCache = SimpleCache(cacheDir, evictor, databaseProvider)
+                SimpleCache(cacheDir, evictor, databaseProvider).also { simpleCache = it }
             }
-            
+
             val cacheDataSourceFactory = CacheDataSource.Factory()
-                .setCache(simpleCache!!)
+                .setCache(cache)
                 .setUpstreamDataSourceFactory(dsf)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
@@ -83,10 +101,11 @@ object MediaSessionManager {
                     10000 // buffer for playback after rebuffer
                 ).build()
 
-            trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(ctx)
-            player = ExoPlayer.Builder(ctx)
+            val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(ctx)
+            trackSelector = selector
+            val builtPlayer = ExoPlayer.Builder(ctx)
                 .setMediaSourceFactory(mediaSourceFactory)
-                .setTrackSelector(trackSelector!!)
+                .setTrackSelector(selector)
                 .setLoadControl(loadControl)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .setAudioAttributes(
@@ -98,13 +117,15 @@ object MediaSessionManager {
                 )
                 .setHandleAudioBecomingNoisy(true)
                 .build()
+            player = builtPlayer
 
-            com.videhub.audio.EqualizerManager.init(ctx, player!!.audioSessionId)
+            com.videhub.audio.EqualizerManager.init(ctx, builtPlayer.audioSessionId)
             com.videhub.audio.CrossfadeManager.init(ctx)
-                
+
             var lastSnapshotTime = 0L
-            prefetchJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-                while(true) {
+            prefetchJob?.cancel()
+            prefetchJob = mainScope.launch {
+                while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
                     val p = player
                     if (p != null && p.isPlaying) {
                         val pos = p.currentPosition
@@ -142,7 +163,7 @@ object MediaSessionManager {
                 }
             }
 
-            player!!.addListener(object : androidx.media3.common.Player.Listener {
+            builtPlayer.addListener(object : androidx.media3.common.Player.Listener {
                 override fun onAudioSessionIdChanged(audioSessionId: Int) {
                     com.videhub.audio.EqualizerManager.init(ctx, audioSessionId)
                 }
@@ -186,13 +207,12 @@ object MediaSessionManager {
                         val dur = p.duration
                         val pos = p.currentPosition
                         val currentRepeatMode = p.repeatMode
-                        // Only trigger autoplay when video actually reached the end
                         if (dur > 0 && pos >= (dur - 3000L).coerceAtLeast(0L)) {
-                            val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-                            val wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "VideHub:AutoplayCheckWakeLock")
-                            wakeLock.acquire(30000)
-                            
-                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                            val wakeLock = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "VideHub:AutoplayCheckWakeLock")
+                            try { wakeLock?.acquire(30000) } catch (_: Exception) {}
+
+                            mainScope.launch {
                                 try {
                                     val (isAutoplayEnabled, isLoopEnabled) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                         val autoplay = com.videhub.data.SettingsManager.getAutoplay(ctx).firstOrNull() ?: true
@@ -201,7 +221,7 @@ object MediaSessionManager {
                                     }
                                     val activeRepeatMode = player?.repeatMode ?: currentRepeatMode
                                     val isRepeatActive = isLoopEnabled || (activeRepeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE)
-                                    
+
                                     if (isRepeatActive) {
                                         player?.seekTo(0)
                                         player?.play()
@@ -214,16 +234,17 @@ object MediaSessionManager {
                                         }
                                     }
                                 } finally {
-                                    if (wakeLock.isHeld) wakeLock.release()
+                                    try { if (wakeLock?.isHeld == true) wakeLock.release() } catch (_: Exception) {}
                                 }
                             }
                         }
                     }
                 }
             })
+            builtPlayer
         }
-        
-        wrappedPlayer = object : androidx.media3.common.ForwardingPlayer(player!!) {
+
+        val forwarding = object : androidx.media3.common.ForwardingPlayer(activeExoPlayer) {
             override fun getAvailableCommands(): androidx.media3.common.Player.Commands {
                 return super.getAvailableCommands().buildUpon()
                     .add(androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT)
@@ -238,7 +259,7 @@ object MediaSessionManager {
                 if (p.hasNextMediaItem()) {
                     p.seekToNextMediaItem()
                 } else {
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                    mainScope.launch {
                         android.util.Log.d("MediaSessionManager", "Autoplay triggered!")
                         val isAutoplayEnabled = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             com.videhub.data.SettingsManager.getAutoplay(ctx).firstOrNull() ?: true
@@ -253,7 +274,7 @@ object MediaSessionManager {
                 if (p.hasNextMediaItem()) {
                     p.seekToNextMediaItem()
                 } else {
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                    mainScope.launch {
                         android.util.Log.d("MediaSessionManager", "Autoplay triggered!")
                         val isAutoplayEnabled = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             com.videhub.data.SettingsManager.getAutoplay(ctx).firstOrNull() ?: true
@@ -271,28 +292,43 @@ object MediaSessionManager {
                 player?.seekTo(0)
             }
         }
-        return wrappedPlayer!!
+        wrappedPlayer = forwarding
+        return forwarding
     }
 
+    @Synchronized
     fun getOrCreateSession(context: Context): MediaSession {
         val ctx = context.applicationContext
         val activePlayer = getOrCreatePlayer(ctx)
-        if (mediaSession == null) {
-            val customBitmapLoader = object : androidx.media3.common.util.BitmapLoader {
-                private val defaultLoader = androidx.media3.session.CacheBitmapLoader(androidx.media3.datasource.DataSourceBitmapLoader(ctx))
-                override fun decodeBitmap(data: ByteArray): com.google.common.util.concurrent.ListenableFuture<android.graphics.Bitmap> = defaultLoader.decodeBitmap(data)
-                override fun loadBitmapFromMetadata(metadata: androidx.media3.common.MediaMetadata): com.google.common.util.concurrent.ListenableFuture<android.graphics.Bitmap>? = defaultLoader.loadBitmapFromMetadata(metadata)
-                override fun loadBitmap(uri: android.net.Uri): com.google.common.util.concurrent.ListenableFuture<android.graphics.Bitmap> = loadBitmap(uri, null)
-                override fun loadBitmap(uri: android.net.Uri, options: android.graphics.BitmapFactory.Options?): com.google.common.util.concurrent.ListenableFuture<android.graphics.Bitmap> {
-                    val future = com.google.common.util.concurrent.SettableFuture.create<android.graphics.Bitmap>()
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        mediaSession?.let { return it }
+        ensureScopesActive()
+        val customBitmapLoader = object : androidx.media3.common.util.BitmapLoader {
+            private val defaultLoader = androidx.media3.session.CacheBitmapLoader(androidx.media3.datasource.DataSourceBitmapLoader(ctx))
+            override fun decodeBitmap(data: ByteArray): com.google.common.util.concurrent.ListenableFuture<android.graphics.Bitmap> = defaultLoader.decodeBitmap(data)
+            override fun loadBitmapFromMetadata(metadata: androidx.media3.common.MediaMetadata): com.google.common.util.concurrent.ListenableFuture<android.graphics.Bitmap>? = defaultLoader.loadBitmapFromMetadata(metadata)
+            override fun loadBitmap(uri: android.net.Uri): com.google.common.util.concurrent.ListenableFuture<android.graphics.Bitmap> = loadBitmap(uri, null)
+            override fun loadBitmap(uri: android.net.Uri, options: android.graphics.BitmapFactory.Options?): com.google.common.util.concurrent.ListenableFuture<android.graphics.Bitmap> {
+                val future = com.google.common.util.concurrent.SettableFuture.create<android.graphics.Bitmap>()
+                ioScope.launch {
                         try {
                             if (uri.scheme == "file") {
                                 val path = uri.path
                                 if (path != null) {
                                     val file = java.io.File(path)
                                     if (file.exists()) {
-                                        val bitmap = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                                        val boundsOpts = android.graphics.BitmapFactory.Options().apply {
+                                            inJustDecodeBounds = true
+                                        }
+                                        android.graphics.BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+                                        var sampleSize = 1
+                                        val maxDim = 512
+                                        while (boundsOpts.outWidth / sampleSize > maxDim || boundsOpts.outHeight / sampleSize > maxDim) {
+                                            sampleSize *= 2
+                                        }
+                                        val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                                            inSampleSize = sampleSize
+                                        }
+                                        val bitmap = android.graphics.BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
                                         if (bitmap != null) future.set(bitmap) else future.setException(Exception("Bitmap null"))
                                     } else {
                                         future.setException(java.io.FileNotFoundException())
@@ -301,9 +337,10 @@ object MediaSessionManager {
                                     future.setException(Exception("URI path null"))
                                 }
                             } else {
-                                val imageLoader = coil.ImageLoader(ctx)
+                                val imageLoader = coil.Coil.imageLoader(ctx)
                                 val request = coil.request.ImageRequest.Builder(ctx)
                                     .data(uri.toString())
+                                    .size(512)
                                     .allowHardware(false)
                                     .build()
                                 val result = imageLoader.execute(request)
@@ -312,8 +349,8 @@ object MediaSessionManager {
                                     future.set(drawable.bitmap)
                                 } else if (drawable != null) {
                                     val bitmap = android.graphics.Bitmap.createBitmap(
-                                        drawable.intrinsicWidth.coerceAtLeast(1),
-                                        drawable.intrinsicHeight.coerceAtLeast(1),
+                                        drawable.intrinsicWidth.coerceIn(1, 512),
+                                        drawable.intrinsicHeight.coerceIn(1, 512),
                                         android.graphics.Bitmap.Config.ARGB_8888
                                     )
                                     val canvas = android.graphics.Canvas(bitmap)
@@ -331,12 +368,12 @@ object MediaSessionManager {
                     return future
                 }
             }
-            mediaSession = MediaSession.Builder(ctx, activePlayer)
-                .setBitmapLoader(customBitmapLoader)
-                .setCallback(object : MediaSession.Callback {})
-                .build()
-        }
-        return mediaSession!!
+        val builtSession = MediaSession.Builder(ctx, activePlayer)
+            .setBitmapLoader(customBitmapLoader)
+            .setCallback(object : MediaSession.Callback {})
+            .build()
+        mediaSession = builtSession
+        return builtSession
     }
 
     fun saveCurrentPlaybackSnapshot(context: Context) {
@@ -352,7 +389,8 @@ object MediaSessionManager {
             val dur = p.duration.coerceAtLeast(0L)
             val isMusic = com.videhub.MiniPlayerState.isMusicMode.value
 
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            ensureScopesActive()
+            ioScope.launch {
                 try {
                     com.videhub.data.SettingsManager.saveLastPlaybackState(
                         context,
@@ -381,15 +419,19 @@ object MediaSessionManager {
         }
     }
 
+    @Synchronized
     fun release() {
         prefetchJob?.cancel()
         prefetchJob = null
+        sessionJob.cancel()
+        com.videhub.audio.CrossfadeManager.cancelFade()
+        com.videhub.audio.SleepTimerManager.cancelTimer()
+        com.videhub.audio.EqualizerManager.release()
         com.videhub.ui.components.LiveCaptionsManager.release()
-        // Can't directly call audioFocusManager here easily, but stop() does it
-        wrappedPlayer?.stop()
-        mediaSession?.release()
+        try { wrappedPlayer?.stop() } catch (_: Exception) {}
+        try { mediaSession?.release() } catch (_: Exception) {}
         mediaSession = null
-        player?.release()
+        try { player?.release() } catch (_: Exception) {}
         player = null
         wrappedPlayer = null
     }

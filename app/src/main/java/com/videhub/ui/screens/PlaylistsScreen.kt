@@ -461,8 +461,7 @@ fun PlaylistsScreen(
     }
 
     // ── Playlist 3-Dot Options Bottom Sheet (Matching image_fe7e539f.png) ──────
-    if (activeMenuPlaylist != null) {
-        val targetPlaylist = activeMenuPlaylist!!
+    activeMenuPlaylist?.let { targetPlaylist ->
         ModalBottomSheet(
             onDismissRequest = { activeMenuPlaylist = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -599,8 +598,7 @@ fun PlaylistsScreen(
     }
 
     // ── Edit Playlist Sheet ───────────────────────────────────────────────────
-    if (playlistToEdit != null) {
-        val target = playlistToEdit!!
+    playlistToEdit?.let { target ->
         com.videhub.ui.components.EditPlaylistSheet(
             initialTitle = target.playlist.name,
             initialCoverUrl = target.thumbnailUrl,
@@ -618,8 +616,7 @@ fun PlaylistsScreen(
     }
 
     // ── Delete Confirmation Dialog ─────────────────────────────────────────────
-    if (playlistToDelete != null) {
-        val target = playlistToDelete!!
+    playlistToDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { playlistToDelete = null },
             title = { Text("Delete playlist?") },

@@ -68,7 +68,7 @@ class DownloadedPlaylistDetailViewModel : ViewModel() {
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val db = AppDatabase.getDatabase(context)
-            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
             val originalFile = File(downloadsDir, video.fileName)
             var backupFile: File? = null
 
@@ -101,7 +101,7 @@ class DownloadedPlaylistDetailViewModel : ViewModel() {
         val (playlistId, video, backupFile) = lastDeletedDownload ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val db = AppDatabase.getDatabase(context)
-            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
             val originalFile = File(downloadsDir, video.fileName)
 
             if (backupFile != null && backupFile.exists()) {
@@ -145,7 +145,7 @@ class DownloadedPlaylistDetailViewModel : ViewModel() {
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val db = AppDatabase.getDatabase(context)
-            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
 
             videos.forEach { video ->
                 if (alsoDeleteFiles) {

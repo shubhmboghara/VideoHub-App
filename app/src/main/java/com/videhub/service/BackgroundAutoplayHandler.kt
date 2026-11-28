@@ -16,6 +16,7 @@ import java.util.LinkedHashSet
 import java.util.regex.Pattern
 
 object BackgroundAutoplayHandler {
+    private val autoplayScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
     var globalAutoplayJob: Job? = null
     var relatedItemsCache: List<InfoItem> = emptyList()
     var currentStreamInfo: StreamInfo? = null
@@ -312,12 +313,18 @@ object BackgroundAutoplayHandler {
         val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VideHub:AutoplayWakeLock")
         wakeLock.acquire(30000)
         
-        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
-        val wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "VideHub:AutoplayWifiLock")
-        wifiLock.setReferenceCounted(false)
-        wifiLock.acquire()
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+        val wifiLock = try {
+            wm?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "VideHub:AutoplayWifiLock")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("BackgroundAutoplayHandler", "WifiLock unavailable: ${e.message}")
+            null
+        }
 
-        val job = CoroutineScope(Dispatchers.IO).launch { 
+        val job = autoplayScope.launch { 
             if (!isPrefetch) {
                 globalAutoplayJob = coroutineContext[Job]
             }
@@ -367,10 +374,11 @@ object BackgroundAutoplayHandler {
                             .setMediaMetadata(metadata)
                             .build()
                             
-                        if (audioUrlForMerge != null && player is androidx.media3.exoplayer.ExoPlayer) {
+                        val mergeAudioUrl = audioUrlForMerge
+                        if (mergeAudioUrl != null && player is androidx.media3.exoplayer.ExoPlayer) {
                             val dsf = MediaSessionManager.dataSourceFactory ?: androidx.media3.datasource.DefaultDataSource.Factory(context)
                             val videoSource = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsf).createMediaSource(mediaItem)
-                            val audioMediaItem = androidx.media3.common.MediaItem.fromUri(audioUrlForMerge!!)
+                            val audioMediaItem = androidx.media3.common.MediaItem.fromUri(mergeAudioUrl)
                             val audioSource = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsf).createMediaSource(audioMediaItem)
                             val mergedSource = androidx.media3.exoplayer.source.MergingMediaSource(true, videoSource, audioSource)
                             withContext(Dispatchers.Main) { if (isPrefetch) player.addMediaSource(mergedSource) else player.setMediaSource(mergedSource)
@@ -432,7 +440,8 @@ object BackgroundAutoplayHandler {
                 if (isCurrentLocal) {
                     val nextD = getNextDownloadedItem(context, currentUrl, com.videhub.MiniPlayerState.isMusicMode.value)
                     if (nextD != null) {
-                        val nextPath = java.io.File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), nextD.fileName).absolutePath
+                        val dlDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                        val nextPath = java.io.File(dlDir, nextD.fileName).absolutePath
                         com.videhub.QueueManager.enqueue(com.videhub.PlayQueueItem(nextPath, nextD.title, nextD.channelName, nextD.thumbnailUrl))
                         handleAutoplay(context, player) { com.videhub.QueueManager.getNextVideo() }
                     }
@@ -479,10 +488,11 @@ object BackgroundAutoplayHandler {
                                 .setMediaMetadata(metadata)
                                 .build()
                                 
-                            if (audioUrlForMerge != null && player is androidx.media3.exoplayer.ExoPlayer) {
+                            val mergeAudioUrl = audioUrlForMerge
+                            if (mergeAudioUrl != null && player is androidx.media3.exoplayer.ExoPlayer) {
                                 val dsf = MediaSessionManager.dataSourceFactory ?: androidx.media3.datasource.DefaultDataSource.Factory(context)
                                 val videoSource = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsf).createMediaSource(mediaItem)
-                                val audioMediaItem = androidx.media3.common.MediaItem.fromUri(audioUrlForMerge!!)
+                                val audioMediaItem = androidx.media3.common.MediaItem.fromUri(mergeAudioUrl)
                                 val audioSource = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsf).createMediaSource(audioMediaItem)
                                 val mergedSource = androidx.media3.exoplayer.source.MergingMediaSource(true, videoSource, audioSource)
                                 withContext(Dispatchers.Main) { if (isPrefetch) player.addMediaSource(mergedSource) else player.setMediaSource(mergedSource)
@@ -527,11 +537,14 @@ object BackgroundAutoplayHandler {
                 }
             }
             } finally {
-                if (wakeLock.isHeld) wakeLock.release()
-                if (!playedQueueItem && wifiLock.isHeld) wifiLock.release()
-                else CoroutineScope(Dispatchers.IO).launch {
-                    kotlinx.coroutines.delay(3000)
-                    if (wifiLock.isHeld) wifiLock.release()
+                try { if (wakeLock.isHeld) wakeLock.release() } catch (_: Exception) {}
+                if (!playedQueueItem) {
+                    try { if (wifiLock?.isHeld == true) wifiLock.release() } catch (_: Exception) {}
+                } else if (wifiLock != null) {
+                    autoplayScope.launch {
+                        kotlinx.coroutines.delay(3000)
+                        try { if (wifiLock.isHeld) wifiLock.release() } catch (_: Exception) {}
+                    }
                 }
             }
         }

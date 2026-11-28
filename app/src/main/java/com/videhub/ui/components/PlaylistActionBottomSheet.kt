@@ -244,7 +244,11 @@ fun PlaylistActionBottomSheet(
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, url)
                             }
-                            context.startActivity(Intent.createChooser(intent, "Share Playlist"))
+                            try {
+                                context.startActivity(Intent.createChooser(intent, "Share Playlist"))
+                            } catch (e: Exception) {
+                                Toast.makeText(context, "No app available to share", Toast.LENGTH_SHORT).show()
+                            }
                         }
                         onDismiss()
                     }

@@ -24,23 +24,32 @@ class MainViewModel(private val savedStateHandle: SavedStateHandle) : ViewModel(
     private val playerListeners = mutableListOf<Player.Listener>()
 
     fun getOrCreateMediaController(context: android.content.Context, onReady: ((MediaController) -> Unit)? = null) {
-        if (controllerFuture != null && mediaController.value != null) {
-            onReady?.invoke(mediaController.value!!)
+        val existingController = mediaController.value
+        if (controllerFuture != null && existingController != null) {
+            onReady?.invoke(existingController)
             return
         }
         if (controllerFuture == null) {
+            val appCtx = context.applicationContext
             val sessionToken = androidx.media3.session.SessionToken(
-                context, 
-                android.content.ComponentName(context, com.videhub.service.PlaybackService::class.java)
+                appCtx,
+                android.content.ComponentName(appCtx, com.videhub.service.PlaybackService::class.java)
             )
-            val future = MediaController.Builder(context, sessionToken).buildAsync()
+            val future = MediaController.Builder(appCtx, sessionToken).buildAsync()
             controllerFuture = future
-            
+
             future.addListener({
-                val controller = future.get()
-                mediaController.value = controller
-                onReady?.invoke(controller)
-            }, androidx.core.content.ContextCompat.getMainExecutor(context))
+                if (future.isCancelled) return@addListener
+                try {
+                    val controller = future.get()
+                    mediaController.value = controller
+                    playerListeners.forEach { controller.addListener(it) }
+                    onReady?.invoke(controller)
+                } catch (e: Exception) {
+                    android.util.Log.e("MainViewModel", "Failed to connect MediaController: ${e.message}", e)
+                    controllerFuture = null
+                }
+            }, androidx.core.content.ContextCompat.getMainExecutor(appCtx))
         }
     }
 

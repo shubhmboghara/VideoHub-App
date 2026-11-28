@@ -110,8 +110,13 @@ class PlaylistViewModel : ViewModel() {
             putExtra("isAudioOnly", isAudioOnly)
         }
 
-        androidx.core.content.ContextCompat.startForegroundService(context, intent)
-        android.widget.Toast.makeText(context, "Playlist download started...", android.widget.Toast.LENGTH_SHORT).show()
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(context, intent)
+            android.widget.Toast.makeText(context, "Playlist download started...", android.widget.Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            android.util.Log.w("PlaylistViewModel", "startForegroundService failed: ${e.message}", e)
+            android.widget.Toast.makeText(context, "Could not start playlist download right now", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun saveOnlinePlaylistToLocal(context: Context, customName: String? = null, onComplete: () -> Unit = {}) {
@@ -151,8 +156,23 @@ class PlaylistViewModel : ViewModel() {
             putExtra("thumbnailUrl", thumbnailUrl)
             putExtra("isAudioOnly", isAudioOnly)
         }
-        androidx.core.content.ContextCompat.startForegroundService(context, intent)
-        android.widget.Toast.makeText(context, "Download started...", android.widget.Toast.LENGTH_SHORT).show()
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(context, intent)
+            android.widget.Toast.makeText(context, "Download started...", android.widget.Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            android.util.Log.w("PlaylistViewModel", "startForegroundService blocked, falling back to WorkManager: ${e.message}")
+            com.videhub.service.DownloadWorker.enqueueDownload(
+                context = context,
+                videoId = videoUrl,
+                title = title,
+                thumbnailUrl = thumbnailUrl,
+                channelName = "",
+                isAudioOnly = isAudioOnly,
+                quality = if (isAudioOnly) "Audio" else "Video",
+                replace = false
+            )
+            android.widget.Toast.makeText(context, "Download queued...", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun createWorkerRequest(playlistUrl: String, playlistTitle: String, playlistThumbnail: String?, item: StreamInfoItem) =

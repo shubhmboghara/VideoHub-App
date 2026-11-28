@@ -16,6 +16,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -115,8 +117,18 @@ fun MusicModeUI(
                 }
             } else {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    val isAmoledMode by com.videhub.ui.theme.ThemeManager.isAmoledMode.collectAsStateWithLifecycle()
+                    val musicColorScheme = if (isAmoledMode) {
+                        com.videhub.ui.theme.BogharaDarkColorScheme.copy(
+                            background = Color(0xFF000000),
+                            surface = Color(0xFF000000),
+                            surfaceVariant = Color(0xFF121212)
+                        )
+                    } else {
+                        com.videhub.ui.theme.BogharaDarkColorScheme
+                    }
                     MaterialTheme(
-                        colorScheme = com.videhub.ui.theme.BogharaDarkColorScheme,
+                        colorScheme = musicColorScheme,
                         typography = com.videhub.ui.theme.AppTypography
                     ) {
                     com.videhub.ui.components.NowPlayingScreen(

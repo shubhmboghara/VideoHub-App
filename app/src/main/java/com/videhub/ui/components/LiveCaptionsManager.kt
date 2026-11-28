@@ -1,20 +1,17 @@
 package com.videhub.ui.components
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.cancel
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 
 data class CaptionLine3(
     val startMillis: Long,
@@ -27,7 +24,7 @@ data class CaptionLine3(
 object LiveCaptionsManager {
     private var currentFetchJob: kotlinx.coroutines.Job? = null
     private var currentTransliterationJob: kotlinx.coroutines.Job? = null
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _captions = MutableStateFlow<List<CaptionLine3>>(emptyList())
     val captions: StateFlow<List<CaptionLine3>> = _captions.asStateFlow()
 
@@ -114,7 +111,7 @@ object LiveCaptionsManager {
             
             // Remove trailing empty lines
             while (result.isNotEmpty() && result.last().isEmpty()) {
-                result.removeLast()
+                result.removeAt(result.lastIndex)
             }
             
             return result
@@ -130,6 +127,8 @@ object LiveCaptionsManager {
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     _captions.value = lines
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w("LiveCaptionsManager", "Caption update failed: ${e.message}")
             }
@@ -141,9 +140,9 @@ object LiveCaptionsManager {
         lrcText.split("\n").forEach { line ->
             val match = regex.find(line.trim())
             if (match != null) {
-                val min = match.groupValues[1].toLong()
-                val sec = match.groupValues[2].toLong()
-                val ms = match.groupValues[3].padEnd(3, '0').take(3).toLong()
+                val min = match.groupValues[1].toLongOrNull() ?: return@forEach
+                val sec = match.groupValues[2].toLongOrNull() ?: return@forEach
+                val ms = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
                 val text = match.groupValues[4].trim()
                 val start = (min * 60 + sec) * 1000 + ms
                 lines.add(CaptionLine3(start, start + 3000, text, null, null))
@@ -162,14 +161,15 @@ object LiveCaptionsManager {
             val root = JSONObject(json)
             val array = root.optJSONArray("events") ?: return emptyList()
             for (i in 0 until array.length()) {
-                val event = array.getJSONObject(i)
-                val start = event.optLong("tStartMs", 0)
-                val duration = event.optLong("dDurationMs", 0)
+                val event = array.optJSONObject(i) ?: continue
+                val start = event.optLong("tStartMs", 0L).coerceAtLeast(0L)
+                val duration = event.optLong("dDurationMs", 0L).coerceAtLeast(0L)
                 val segments = event.optJSONArray("segs")
                 if (segments != null) {
                     val textBuilder = StringBuilder()
                     for (j in 0 until segments.length()) {
-                        textBuilder.append(segments.getJSONObject(j).optString("utf8", ""))
+                        val seg = segments.optJSONObject(j) ?: continue
+                        textBuilder.append(seg.optString("utf8", ""))
                     }
                     val text = textBuilder.toString().trim()
                     if (text.isNotEmpty() && text != "\n") {
@@ -214,19 +214,20 @@ object LiveCaptionsManager {
     private fun parseTime(timeStr: String): Long {
         val clean = timeStr.replace(",", ".")
         val parts = clean.split(":")
+        if (parts.isEmpty()) return 0L
         var h = 0L
         var m = 0L
         val sAndMs = parts.last().split(".")
-        val s = sAndMs[0].toLong()
-        val ms = if (sAndMs.size > 1) sAndMs[1].padEnd(3, '0').take(3).toLong() else 0L
-        
+        val s = sAndMs.firstOrNull()?.toLongOrNull() ?: 0L
+        val ms = if (sAndMs.size > 1) sAndMs[1].padEnd(3, '0').take(3).toLongOrNull() ?: 0L else 0L
+
         if (parts.size == 3) {
-            h = parts[0].toLong()
-            m = parts[1].toLong()
+            h = parts[0].toLongOrNull() ?: 0L
+            m = parts[1].toLongOrNull() ?: 0L
         } else if (parts.size == 2) {
-            m = parts[0].toLong()
+            m = parts[0].toLongOrNull() ?: 0L
         }
-        return h * 3600000 + m * 60000 + s * 1000 + ms
+        return (h * 3600000 + m * 60000 + s * 1000 + ms).coerceAtLeast(0L)
     }
 
     private fun parseTtmlTimeMs(raw: String): Long? {
@@ -381,6 +382,8 @@ object LiveCaptionsManager {
                     .responseBody()
                 val parsed = parseSubtitleContent(body)
                 if (parsed.isNotEmpty()) return@withContext parsed
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // Fallback to OkHttp below
             }
@@ -389,12 +392,15 @@ object LiveCaptionsManager {
                 val request = okhttp3.Request.Builder()
                     .url(targetUrl)
                     .build()
-                val response = client.newCall(request).execute()
-                if (response.isSuccessful) {
-                    val body = response.body?.string()
-                    val parsed = parseSubtitleContent(body)
-                    if (parsed.isNotEmpty()) return@withContext parsed
+                client.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val body = response.body?.string()
+                        val parsed = parseSubtitleContent(body)
+                        if (parsed.isNotEmpty()) return@withContext parsed
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w("LiveCaptionsManager", "Fetch failed for $targetUrl: ${e.message}")
             }
@@ -426,7 +432,7 @@ object LiveCaptionsManager {
                 try {
                     val arr = org.json.JSONArray(subtitlesJson)
                     for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
+                        val obj = arr.optJSONObject(i) ?: continue
                         val u = obj.optString("url", "")
                         val tag = obj.optString("languageTag", "")
                         val isAuto = obj.optBoolean("isAutoGenerated", false)
@@ -439,25 +445,33 @@ object LiveCaptionsManager {
                                 var urlToFetch = u
                                 if (urlToFetch.contains("youtube.com") || urlToFetch.contains("timedtext")) {
                                     if (fmt.isNotEmpty()) {
-                                        urlToFetch = if (urlToFetch.contains("fmt=")) urlToFetch.replace(Regex("fmt=[^&]*"), "fmt=$fmt") else "$urlToFetch&fmt=$fmt"
+                                        urlToFetch = when {
+                                            urlToFetch.contains("fmt=") -> urlToFetch.replace(Regex("fmt=[^&]*"), "fmt=$fmt")
+                                            urlToFetch.contains("?") -> "$urlToFetch&fmt=$fmt"
+                                            else -> "$urlToFetch?fmt=$fmt"
+                                        }
                                     }
                                 }
                                 val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                     try {
                                         org.schabi.newpipe.extractor.NewPipe.getDownloader().get(urlToFetch, org.schabi.newpipe.extractor.localization.Localization.DEFAULT).responseBody()
-                                    } catch (e: Exception) {
-                                        val request = okhttp3.Request.Builder().url(urlToFetch).header("User-Agent", "Mozilla/5.0").build()
-                                        client.newCall(request).execute().body?.string()
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        try {
+                                            val request = okhttp3.Request.Builder().url(urlToFetch).header("User-Agent", "Mozilla/5.0").build()
+                                            client.newCall(request).execute().use { resp ->
+                                                if (resp.isSuccessful) resp.body?.string() else null
+                                            }
+                                        } catch (inner: CancellationException) {
+                                            throw inner
+                                        } catch (_: Exception) {
+                                            null
+                                        }
                                     }
                                 }
                                 if (json != null) {
-                                    val content = json.trim()
-                                    p = try {
-                                        if (content.startsWith("{")) parseSubtitlesJson(content)
-                                        else if (content.startsWith("WEBVTT") || content.contains("-->")) parseVttOrSrt(content)
-                                        else if (content.startsWith("<?xml") || content.startsWith("<")) parseXml(content)
-                                        else emptyList()
-                                    } catch(e:Exception){ emptyList() }
+                                    p = parseSubtitleContent(json)
                                     if (p.isNotEmpty()) break
                                 }
                             }
@@ -466,7 +480,11 @@ object LiveCaptionsManager {
                             }
                         }
                     }
-                } catch(e:Exception){}
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("LiveCaptionsManager", "Failed parsing subtitle track list: ${e.message}")
+                }
             }
 
             var lrclibParsed: List<CaptionLine3> = emptyList()
@@ -581,15 +599,19 @@ object LiveCaptionsManager {
 
             val list = mutableListOf<CaptionLine3>()
             for (i in 0 until array.length()) {
-                val obj = array.getJSONObject(i)
+                val obj = array.optJSONObject(i) ?: continue
+                val nativeText = obj.optString("nativeText", "")
+                if (nativeText.isBlank()) continue
+                val startMillis = obj.optLong("startMillis", 0L).coerceAtLeast(0L)
+                val endMillis = obj.optLong("endMillis", startMillis + 3000L).coerceAtLeast(startMillis)
                 val hasRom = obj.has("romanizedText") && !obj.isNull("romanizedText")
                 val hasEng = obj.has("englishText") && !obj.isNull("englishText")
                 list.add(CaptionLine3(
-                    startMillis = obj.getLong("startMillis"),
-                    endMillis = obj.getLong("endMillis"),
-                    nativeText = obj.getString("nativeText"),
-                    romanizedText = if (hasRom) obj.getString("romanizedText") else null,
-                    englishText = if (hasEng) obj.getString("englishText") else null
+                    startMillis = startMillis,
+                    endMillis = endMillis,
+                    nativeText = nativeText,
+                    romanizedText = if (hasRom) obj.optString("romanizedText", "").takeIf { it.isNotBlank() } else null,
+                    englishText = if (hasEng) obj.optString("englishText", "").takeIf { it.isNotBlank() } else null
                 ))
             }
             _captions.value = list
@@ -597,6 +619,8 @@ object LiveCaptionsManager {
             if (list.isNotEmpty() && list.any { it.romanizedText.isNullOrBlank() && it.englishText.isNullOrBlank() }) {
                 detectAndTranslateCaptions(list)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("LiveCaptionsManager", "Failed to load captions from DB", e)
             _isError.value = true
@@ -675,6 +699,8 @@ object LiveCaptionsManager {
                 if (urlToUse.isNullOrBlank()) return@async emptyList<CaptionLine3>()
                 try {
                     fetchAndParseSubtitlesDirect(urlToUse)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     emptyList()
                 }
@@ -787,20 +813,24 @@ object LiveCaptionsManager {
                 if (array != null) {
                     val list = mutableListOf<CaptionLine3>()
                     for (i in 0 until array.length()) {
-                        val o = array.getJSONObject(i)
+                        val o = array.optJSONObject(i) ?: continue
+                        val nativeText = o.optString("nativeText", "")
+                        if (nativeText.isBlank()) continue
+                        val startMillis = o.optLong("startMillis", 0L).coerceAtLeast(0L)
+                        val endMillis = o.optLong("endMillis", startMillis + 3000L).coerceAtLeast(startMillis)
                         list.add(CaptionLine3(
-                            startMillis = o.getLong("startMillis"),
-                            endMillis = o.getLong("endMillis"),
-                            nativeText = o.getString("nativeText"),
-                            romanizedText = if (o.has("romanizedText") && !o.isNull("romanizedText")) o.getString("romanizedText") else null,
-                            englishText = if (o.has("englishText") && !o.isNull("englishText")) o.getString("englishText") else null
+                            startMillis = startMillis,
+                            endMillis = endMillis,
+                            nativeText = nativeText,
+                            romanizedText = if (o.has("romanizedText") && !o.isNull("romanizedText")) o.optString("romanizedText", "").takeIf { it.isNotBlank() } else null,
+                            englishText = if (o.has("englishText") && !o.isNull("englishText")) o.optString("englishText", "").takeIf { it.isNotBlank() } else null
                         ))
                     }
                     _captions.value = list
                     _selectedLanguageCode.value = track.languageTag
                     _selectedTrack.value = track
                     if (list.isNotEmpty() && list.any { it.romanizedText.isNullOrBlank() && it.englishText.isNullOrBlank() }) {
-                        scope.launch { detectAndTranslateCaptions(list) }
+                        detectAndTranslateCaptions(list)
                     }
                 }
             }

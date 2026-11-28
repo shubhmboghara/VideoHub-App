@@ -73,8 +73,16 @@ object LyricsManager {
         }
     }
 
+    private const val MAX_LYRICS_CACHE_SIZE = 100
     private val lyricsCache = ConcurrentHashMap<String, LyricsData>()
     private val EMPTY_LYRICS = LyricsData(isSynced = false, lines = emptyList(), plainLyrics = "", source = "EMPTY")
+
+    private fun cacheLyrics(key: String, data: LyricsData) {
+        if (lyricsCache.size >= MAX_LYRICS_CACHE_SIZE) {
+            lyricsCache.keys.firstOrNull()?.let { lyricsCache.remove(it) }
+        }
+        lyricsCache[key] = data
+    }
 
     fun parseLrc(lrcContent: String): List<LyricLine> {
         val result = mutableListOf<LyricLine>()
@@ -92,10 +100,15 @@ object LyricsManager {
 
             val matcher = linePattern.matcher(trimmed)
             if (matcher.matches()) {
-                val mm = matcher.group(1)?.toLong() ?: 0L
-                val ss = matcher.group(2)?.toLong() ?: 0L
+                val mm = matcher.group(1)?.toLongOrNull() ?: 0L
+                val ss = matcher.group(2)?.toLongOrNull() ?: 0L
                 val msStr = matcher.group(3) ?: "0"
-                val ms = if (msStr.length == 2) msStr.toLong() * 10 else msStr.toLong()
+                val msVal = msStr.toLongOrNull() ?: 0L
+                val ms = when (msStr.length) {
+                    1 -> msVal * 100L
+                    2 -> msVal * 10L
+                    else -> msVal
+                }
                 
                 val timeMs = (mm * 60 + ss) * 1000 + ms
                 val rawText = matcher.group(matcher.groupCount())?.trim() ?: ""
@@ -257,7 +270,11 @@ object LyricsManager {
             if (lang != "und" && lang.isNotEmpty()) {
                 score += 15
             }
-        } catch (e: Exception) { }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "Language ID skipped: ${e.message}")
+        }
 
         val uniqueLines = lines.toSet().size
         if (uniqueLines < lines.size) {
@@ -340,9 +357,8 @@ object LyricsManager {
         return result.sortedBy { it.timeMs }
     }
 
-    private suspend fun extractLyricsTextFromDescription(description: String): String? {
+    internal suspend fun extractLyricsTextFromDescription(description: String): String? {
         if (description.isBlank()) return null
-        val lower = description.lowercase()
 
         val lyricMarkers = listOf(
             "lyrics:", "lyrics :", "[lyrics]", "(lyrics)", "--- lyrics ---", "=== lyrics ===",
@@ -363,15 +379,20 @@ object LyricsManager {
         val blocks = mutableListOf<String>()
 
         for (marker in lyricMarkers) {
-            var idx = lower.indexOf(marker)
+            var idx = description.indexOf(marker, startIndex = 0, ignoreCase = true)
             while (idx != -1) {
-                val isWordBoundary = idx == 0 || lower[idx - 1].isWhitespace() || lower[idx - 1] == '\n' || lower[idx - 1] == '[' || lower[idx - 1] == '(' || lower[idx - 1] == '-'
-                if (isWordBoundary) {
-                    val sub = description.substring(idx + marker.length)
+                val isWordBoundary = idx == 0 || description[idx - 1].isWhitespace() || description[idx - 1] == '\n' || description[idx - 1] == '[' || description[idx - 1] == '(' || description[idx - 1] == '-'
+                val afterMarker = idx + marker.length
+                if (isWordBoundary && afterMarker <= description.length) {
+                    val sub = description.substring(afterMarker)
                     val block = extractLyricsBlock(sub)
                     if (block.isNotBlank()) blocks.add(block)
                 }
-                idx = lower.indexOf(marker, idx + 1)
+                idx = if (idx + 1 < description.length) {
+                    description.indexOf(marker, startIndex = idx + 1, ignoreCase = true)
+                } else {
+                    -1
+                }
             }
         }
 
@@ -384,11 +405,17 @@ object LyricsManager {
             "mukhda:", "antara:"
         )
         for (marker in structureMarkers) {
-            var idx = lower.indexOf(marker)
+            var idx = description.indexOf(marker, startIndex = 0, ignoreCase = true)
             while (idx != -1) {
-                val block = extractLyricsBlock(description.substring(idx))
-                if (block.isNotBlank()) blocks.add(block)
-                idx = lower.indexOf(marker, idx + 1)
+                if (idx <= description.length) {
+                    val block = extractLyricsBlock(description.substring(idx))
+                    if (block.isNotBlank()) blocks.add(block)
+                }
+                idx = if (idx + 1 < description.length) {
+                    description.indexOf(marker, startIndex = idx + 1, ignoreCase = true)
+                } else {
+                    -1
+                }
             }
         }
 
@@ -531,7 +558,7 @@ object LyricsManager {
         if (!description.isNullOrBlank()) {
             val descLyrics = fromDescription(description, durationSeconds)
             if (descLyrics != null && descLyrics.lines.isNotEmpty()) {
-                lyricsCache[cacheKey] = descLyrics
+                cacheLyrics(cacheKey, descLyrics)
                 return@withContext descLyrics
             }
         }
@@ -561,7 +588,7 @@ object LyricsManager {
         }
 
         if (result != null) {
-            lyricsCache[cacheKey] = result
+            cacheLyrics(cacheKey, result)
             if (context != null && videoId != null) {
                 try {
                     val db = com.videhub.data.AppDatabase.getDatabase(context)
@@ -579,6 +606,8 @@ object LyricsManager {
                         put("lines", linesArray)
                     }
                     db.savedLyricsDao().insertLyrics(com.videhub.data.entity.SavedLyricsEntity(videoId, json.toString()))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e("LyricsManager", "Failed to save lyrics to DB: ${e.message}")
                 }
@@ -586,7 +615,7 @@ object LyricsManager {
             return@withContext result
         }
 
-        lyricsCache[cacheKey] = EMPTY_LYRICS
+        cacheLyrics(cacheKey, EMPTY_LYRICS)
         return@withContext null
     }
 
@@ -619,16 +648,20 @@ object LyricsManager {
                 .header("User-Agent", "VideHub/1.0")
                 .build()
 
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) return null
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
 
-            val body = response.body?.string() ?: return null
-            val json = JSONObject(body)
-            
-            if (!isLrclibMatchValid(json.optString("trackName"), json.optString("artistName"), json.optLong("duration"), track, artist, durationSec)) return null
+                val body = response.body?.string() ?: return null
+                val json = JSONObject(body)
+                
+                if (!isLrclibMatchValid(json.optString("trackName"), json.optString("artistName"), json.optLong("duration"), track, artist, durationSec)) return null
 
-            return parseLrclibJson(json)
-        } catch (e: Exception) { return null }
+                return parseLrclibJson(json)
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "LRCLIB exact fetch failed: ${e.message}")
+            return null
+        }
     }
 
     private fun fetchLrclibSearch(query: String, targetTrack: String, targetArtist: String, targetDurationSec: Long = 0): LyricsData? {
@@ -638,26 +671,30 @@ object LyricsManager {
             val urlStr = "https://lrclib.net/api/search?q=$encodedQuery"
 
             val request = Request.Builder().url(urlStr).header("User-Agent", "VideHub/1.0").build()
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) return null
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
 
-            val body = response.body?.string() ?: return null
-            val array = JSONArray(body)
-            
-            for (i in 0 until array.length()) {
-                val item = array.getJSONObject(i)
-                if (item.optString("syncedLyrics").isNotBlank() && isLrclibMatchValid(item.optString("trackName"), item.optString("artistName"), item.optLong("duration"), targetTrack, targetArtist, targetDurationSec)) {
-                    return parseLrclibJson(item)
+                val body = response.body?.string() ?: return null
+                val array = JSONArray(body)
+                
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    if (item.optString("syncedLyrics").isNotBlank() && isLrclibMatchValid(item.optString("trackName"), item.optString("artistName"), item.optLong("duration"), targetTrack, targetArtist, targetDurationSec)) {
+                        return parseLrclibJson(item)
+                    }
                 }
-            }
-            for (i in 0 until array.length()) {
-                val item = array.getJSONObject(i)
-                if (isLrclibMatchValid(item.optString("trackName"), item.optString("artistName"), item.optLong("duration"), targetTrack, targetArtist, targetDurationSec)) {
-                    return parseLrclibJson(item)
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    if (isLrclibMatchValid(item.optString("trackName"), item.optString("artistName"), item.optLong("duration"), targetTrack, targetArtist, targetDurationSec)) {
+                        return parseLrclibJson(item)
+                    }
                 }
+                return null
             }
+        } catch (e: Exception) {
+            Log.d(TAG, "LRCLIB search fetch failed: ${e.message}")
             return null
-        } catch (e: Exception) { return null }
+        }
     }
 
     private fun parseLrclibJson(json: JSONObject): LyricsData? {

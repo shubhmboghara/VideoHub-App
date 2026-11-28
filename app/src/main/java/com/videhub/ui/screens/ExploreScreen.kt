@@ -251,10 +251,11 @@ fun ExploreScreen(
 
             if (isChannelLink) {
                 try {
-                    val normalizedChannelUrl = if (candidateLink.startsWith("http", ignoreCase = true)) {
-                        candidateLink
-                    } else {
-                        "https://${candidateLink.substring(candidateLink.indexOf("youtube.com/", ignoreCase = true))}"
+                    val ytIdx = candidateLink.indexOf("youtube.com/", ignoreCase = true)
+                    val normalizedChannelUrl = when {
+                        candidateLink.startsWith("http", ignoreCase = true) -> candidateLink
+                        ytIdx >= 0 -> "https://${candidateLink.substring(ytIdx)}"
+                        else -> "https://$candidateLink"
                     }
                     val chInfo = withContext(Dispatchers.IO) {
                         ExtractorHelper.getChannelInfo(normalizedChannelUrl)
@@ -279,17 +280,20 @@ fun ExploreScreen(
                     isSearching = false
                     isRefreshing = false
                     return@launch
-                } catch (_: Exception) {
-                    // Fall through to standard search
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.d("ExploreScreen", "Channel URL lookup fell back to search: ${e.message}")
                 }
             }
 
             if (isPlaylistLink) {
                 try {
-                    val normalizedPlaylistUrl = if (candidateLink.startsWith("http", ignoreCase = true)) {
-                        candidateLink
-                    } else {
-                        "https://${candidateLink.substring(candidateLink.indexOf("youtube.com/", ignoreCase = true))}"
+                    val ytIdx = candidateLink.indexOf("youtube.com/", ignoreCase = true)
+                    val normalizedPlaylistUrl = when {
+                        candidateLink.startsWith("http", ignoreCase = true) -> candidateLink
+                        ytIdx >= 0 -> "https://${candidateLink.substring(ytIdx)}"
+                        else -> "https://$candidateLink"
                     }
                     val plInfo = withContext(Dispatchers.IO) {
                         ExtractorHelper.getPlaylistInfo(normalizedPlaylistUrl)
@@ -310,8 +314,10 @@ fun ExploreScreen(
                     isSearching = false
                     isRefreshing = false
                     return@launch
-                } catch (_: Exception) {
-                    // Fall through to standard search
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.d("ExploreScreen", "Playlist URL lookup fell back to search: ${e.message}")
                 }
             }
 
@@ -319,10 +325,12 @@ fun ExploreScreen(
                 try {
                     var extractedUrl = candidateLink
                     if (!extractedUrl.startsWith("http", ignoreCase = true)) {
-                        if (extractedUrl.contains("youtu.be/", ignoreCase = true)) {
-                            extractedUrl = "https://" + extractedUrl.substring(extractedUrl.indexOf("youtu.be/", ignoreCase = true))
-                        } else if (extractedUrl.contains("youtube.com/", ignoreCase = true)) {
-                            extractedUrl = "https://" + extractedUrl.substring(extractedUrl.indexOf("youtube.com/", ignoreCase = true))
+                        val shortIdx = extractedUrl.indexOf("youtu.be/", ignoreCase = true)
+                        val ytIdx = extractedUrl.indexOf("youtube.com/", ignoreCase = true)
+                        if (shortIdx >= 0) {
+                            extractedUrl = "https://" + extractedUrl.substring(shortIdx)
+                        } else if (ytIdx >= 0) {
+                            extractedUrl = "https://" + extractedUrl.substring(ytIdx)
                         } else if (!extractedUrl.contains("/")) {
                             extractedUrl = "https://www.youtube.com/watch?v=$extractedUrl"
                         }
@@ -377,7 +385,10 @@ fun ExploreScreen(
                     isSearching = false
                     isRefreshing = false
                     return@launch
-                } catch (_: Exception) {
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.d("ExploreScreen", "Video URL lookup fell back to search: ${e.message}")
                     val cleanKeywords = searchQuery
                         .replace(Regex("https?://\\S+"), "")
                         .replace(Regex("[^a-zA-Z0-9 ]"), " ")
@@ -396,7 +407,10 @@ fun ExploreScreen(
                     val playlistsDeferred = async(Dispatchers.IO) {
                         try {
                             ExtractorHelper.searchPlaylists(targetQuery)
-                        } catch (_: Exception) {
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.util.Log.d("ExploreScreen", "Playlist search skipped: ${e.message}")
                             emptyList<PlaylistInfoItem>()
                         }
                     }
@@ -839,10 +853,10 @@ fun ExploreScreen(
                             }
 
                             // Recent Search Items (Exact YouTube UI: Clock icon, query text, diagonal insert arrow)
-                            items(
+                            itemsIndexed(
                                 items = filteredHistory,
-                                key = { "hist_${it.query}" }
-                            ) { history ->
+                                key = { index, history -> "hist_${history.query}_$index" }
+                            ) { _, history ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -855,7 +869,7 @@ fun ExploreScreen(
                                     Icon(
                                         imageVector = Icons.Default.History,
                                         contentDescription = null,
-                                        tint = Color(0xFFAAAAAA),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(22.dp)
                                     )
                                     Spacer(modifier = Modifier.width(18.dp))
@@ -864,7 +878,7 @@ fun ExploreScreen(
                                         fontSize = 15.5.sp,
                                         modifier = Modifier.weight(1f),
                                         fontWeight = FontWeight.Normal,
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -878,7 +892,7 @@ fun ExploreScreen(
                                         Icon(
                                             painter = androidx.compose.ui.res.painterResource(id = com.videhub.R.drawable.ic_arrow_insert),
                                             contentDescription = "Insert into search",
-                                            tint = Color(0xFFAAAAAA),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(19.dp)
                                         )
                                     }
@@ -915,10 +929,10 @@ fun ExploreScreen(
                                     }
                                 }
 
-                                items(
+                                itemsIndexed(
                                     items = cleanSuggestions,
-                                    key = { "sugg_$it" }
-                                ) { suggestion ->
+                                    key = { index, suggestion -> "sugg_${suggestion}_$index" }
+                                ) { _, suggestion ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1012,7 +1026,7 @@ fun ExploreScreen(
                                     }
                                     itemsIndexed(
                                         videoResults,
-                                        key = { index, item -> item.url ?: "all_vid_$index" },
+                                        key = { index, item -> "all_vid_${item.url ?: ""}_$index" },
                                         contentType = { _, _ -> "video_card" }
                                     ) { index, video ->
                                         if (index == videoResults.size - 1 && !isPaginating && pagingSource?.hasMore == true) {
@@ -1087,7 +1101,7 @@ fun ExploreScreen(
                                 } else {
                                     itemsIndexed(
                                         videoResults,
-                                        key = { index, item -> item.url ?: "vid_tab_$index" },
+                                        key = { index, item -> "vid_tab_${item.url ?: ""}_$index" },
                                         contentType = { _, _ -> "video_card" }
                                     ) { index, video ->
                                         if (index == videoResults.size - 1 && !isPaginating && pagingSource?.hasMore == true) {
@@ -1326,7 +1340,7 @@ private fun ChannelResultItem(
         ) {
             val avatar = com.videhub.utils.AvatarHelper.getBestAvatarUrl(channel.thumbnails)
                 ?: channel.thumbnails?.firstOrNull()?.url
-            val liveKeys by com.videhub.utils.ChannelLiveStatusManager.liveChannelKeys.collectAsState()
+            val liveKeys by com.videhub.utils.ChannelLiveStatusManager.liveChannelKeys.collectAsStateWithLifecycle()
             val isChannelBroadcastingLive = remember(liveKeys, channelId, channel.name) {
                 com.videhub.utils.ChannelLiveStatusManager.isChannelLive(channelId, channel.name)
             }

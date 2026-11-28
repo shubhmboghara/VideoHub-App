@@ -34,7 +34,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,8 +75,51 @@ import com.videhub.data.entity.PlaylistEntity
 
 object PipState {
     var isActive = mutableStateOf(false)
-    var canEnterPip = false
+    private val _canEnterPip = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val canEnterPipFlow: kotlinx.coroutines.flow.StateFlow<Boolean> = _canEnterPip
+
+    var canEnterPip: Boolean
+        get() = _canEnterPip.value
+        set(value) {
+            _canEnterPip.value = value
+        }
+
     var videoAspectRatio: Rational? = null
+    var sourceRectHint: android.graphics.Rect? = null
+
+    fun safeAspectRatio(raw: Rational?): Rational {
+        val aspect = raw?.takeIf { it.numerator > 0 && it.denominator > 0 } ?: Rational(16, 9)
+        val ratio = aspect.toFloat()
+        return when {
+            ratio.isNaN() || ratio.isInfinite() -> Rational(16, 9)
+            ratio < 0.4184f -> Rational(4184, 10000)
+            ratio > 2.39f -> Rational(239, 100)
+            else -> aspect
+        }
+    }
+
+    fun buildParams(autoEnter: Boolean): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(safeAspectRatio(videoAspectRatio))
+        sourceRectHint?.takeIf { !it.isEmpty }?.let { rect ->
+            builder.setSourceRectHint(rect)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setSeamlessResizeEnabled(true)
+            builder.setAutoEnterEnabled(autoEnter)
+        }
+        return builder.build()
+    }
+
+    fun applyPipParams(activity: android.app.Activity?) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed) return
+        if (!activity.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        try {
+            activity.setPictureInPictureParams(buildParams(autoEnter = canEnterPip))
+        } catch (e: Exception) {
+            android.util.Log.w("PipState", "Unable to update PiP params: ${e.message}")
+        }
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -98,16 +140,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N && isInPictureInPictureMode) {
-            // Still visible in PiP
-        } else {
+        if (!isInPictureInPictureMode) {
             isAppInForeground = false
         }
+        val appCtx = applicationContext
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                com.videhub.data.DataBackupManager.createBackup(this@MainActivity, silent = true)
-            } catch (_: Exception) {}
+                com.videhub.data.DataBackupManager.createBackup(appCtx, silent = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("MainActivity", "Silent backup on pause failed: ${e.message}")
+            }
         }
+    }
+
+    override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            syncPlayerOnResume = null
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -124,8 +176,8 @@ class MainActivity : ComponentActivity() {
             if (!data.isNullOrBlank()) {
                 pendingDeepLink.tryEmit(data)
             } else {
-                val schemePart = intent.data?.schemeSpecificPart
-                if (!schemePart.isNullOrBlank()) {
+                val schemePart = intent.data?.schemeSpecificPart?.trim()
+                if (!schemePart.isNullOrBlank() && Regex("^[A-Za-z0-9_-]{6,64}$").matches(schemePart)) {
                     pendingDeepLink.tryEmit("https://www.youtube.com/watch?v=$schemePart")
                 }
             }
@@ -139,16 +191,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (PipState.canEnterPip && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val aspect = PipState.videoAspectRatio ?: Rational(16, 9)
-            // Ensure aspect ratio is within Android's valid limits (1:2.39 to 2.39:1)
-            val safeAspect = if (aspect.toFloat() < 0.4184f) Rational(4184, 10000) else if (aspect.toFloat() > 2.39f) Rational(239, 100) else aspect
-            val builder = PictureInPictureParams.Builder()
-                .setAspectRatio(safeAspect)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                builder.setSeamlessResizeEnabled(true)
+        if (PipState.canEnterPip &&
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            try {
+                enterPictureInPictureMode(PipState.buildParams(autoEnter = false))
+            } catch (e: Exception) {
+                android.util.Log.w("MainActivity", "Unable to enter PiP mode: ${e.message}")
             }
-            enterPictureInPictureMode(builder.build())
         }
     }
 
@@ -171,10 +222,13 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             handleIntent(intent)
         }
+        val appCtx = applicationContext
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                com.videhub.data.DataBackupManager.restoreBackup(this@MainActivity, silent = true)
-            } catch (_: Exception) {}
+                com.videhub.data.DataBackupManager.restoreBackup(appCtx, silent = true)
+            } catch (e: Exception) {
+                android.util.Log.w("MainActivity", "Silent backup restore on create failed: ${e.message}")
+            }
         }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
             window.attributes.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -191,8 +245,14 @@ class MainActivity : ComponentActivity() {
         )
         com.videhub.service.ActiveDownloadTracker.clearAll()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
+        if (savedInstanceState == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val hasNotificationPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!hasNotificationPermission) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
+            }
         }
         
         lifecycleScope.launch(Dispatchers.IO) {
@@ -247,8 +307,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("MainActivity", "Startup maintenance failed: ${e.message}", e)
             }
         }
         
@@ -292,27 +354,59 @@ class MainActivity : ComponentActivity() {
 }
 
 
-private fun resolveYouTubeUrl(rawText: String): String? {
+private val ALLOWED_YOUTUBE_HOSTS = setOf(
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+    "www.youtu.be",
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com"
+)
+private val SAFE_YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+private val SAFE_YOUTUBE_HANDLE_REGEX = Regex("^@[A-Za-z0-9._-]{2,64}$")
+private val SAFE_YOUTUBE_CHANNEL_ID_REGEX = Regex("^UC[A-Za-z0-9_-]{10,48}$")
+
+internal fun resolveYouTubeUrl(rawText: String): String? {
     val trimmed = rawText.trim()
+    if (trimmed.isEmpty()) return null
+
     if (trimmed.startsWith("vnd.youtube:", ignoreCase = true)) {
-        val id = trimmed.substringAfter("vnd.youtube:").substringBefore("?").substringBefore("&")
-        if (id.isNotBlank()) return "https://www.youtube.com/watch?v=$id"
+        val rawPart = trimmed.substring(12).removePrefix("//")
+        val id = rawPart.substringBefore("?").substringBefore("&").substringBefore("/").trim()
+        if (SAFE_YOUTUBE_VIDEO_ID_REGEX.matches(id)) {
+            return "https://www.youtube.com/watch?v=$id"
+        }
+        return null
     }
-    val ytRegex = "(https?://(?:[a-zA-Z0-9.-]+\\.)?(?:youtube\\.com/(?:watch\\?[^\\s]+|shorts/[^\\s]+|live/[^\\s]+|playlist\\?[^\\s]+|channel/[^\\s]+|c/[^\\s]+|user/[^\\s]+|@[^\\s]+|embed/[^\\s]+|v/[^\\s]+)|youtu\\.be/[^\\s]+))".toRegex()
+
+    val ytRegex = "(https?://(?:[a-zA-Z0-9.-]+\\.)?(?:youtube\\.com/(?:watch\\?[^\\s]+|shorts/[^\\s]+|live/[^\\s]+|playlist\\?[^\\s]+|channel/[^\\s]+|c/[^\\s]+|user/[^\\s]+|@[^\\s]+|embed/[^\\s]+|v/[^\\s]+)|youtu\\.be/[^\\s]+|youtube-nocookie\\.com/embed/[^\\s]+))".toRegex(RegexOption.IGNORE_CASE)
     val match = ytRegex.find(trimmed)
-    if (match != null) return match.value
+    if (match != null) {
+        val candidate = match.value.trimEnd('.', ',', ')', ']', ';', '"', '\'', '!', '>')
+        val uri = try {
+            android.net.Uri.parse(candidate)
+        } catch (_: Exception) {
+            null
+        }
+        val scheme = uri?.scheme?.lowercase()
+        val host = uri?.host?.lowercase()
+        if ((scheme == "http" || scheme == "https") && host != null && host in ALLOWED_YOUTUBE_HOSTS) {
+            return candidate
+        }
+    }
 
-    val generalUrlRegex = "(https?://[^\\s]+)".toRegex()
-    val genMatch = generalUrlRegex.find(trimmed)
-    if (genMatch != null) return genMatch.value
-
-    if (trimmed.length == 11 && !trimmed.contains(" ") && !trimmed.contains("/")) {
+    if (SAFE_YOUTUBE_VIDEO_ID_REGEX.matches(trimmed)) {
         return "https://www.youtube.com/watch?v=$trimmed"
     }
-    if (trimmed.startsWith("@") || trimmed.startsWith("UC")) {
+    if (SAFE_YOUTUBE_HANDLE_REGEX.matches(trimmed)) {
         return "https://www.youtube.com/$trimmed"
     }
-    return if (trimmed.startsWith("http")) trimmed else null
+    if (SAFE_YOUTUBE_CHANNEL_ID_REGEX.matches(trimmed)) {
+        return "https://www.youtube.com/channel/$trimmed"
+    }
+    return null
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -321,7 +415,9 @@ fun MainScreen() {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
-    val isDarkMode by ThemeManager.isDarkMode.collectAsState()
+    val themeMode by ThemeManager.themeMode.collectAsStateWithLifecycle()
+    val systemInDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val isDarkMode = ThemeManager.resolveIsDark(themeMode, systemInDark)
     
     val sharedViewModel: com.videhub.viewmodel.MainViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     
@@ -342,9 +438,24 @@ fun MainScreen() {
     }
     
     LaunchedEffect(context) {
-        val lang = com.videhub.data.SettingsManager.getContentLanguage(context).first()
-        val country = com.videhub.data.SettingsManager.getContentCountry(context).first()
-        com.videhub.extractor.ExtractorHelper.updateLocalization(lang, country)
+        try {
+            val lang = com.videhub.data.SettingsManager.getContentLanguage(context).first()
+            val country = com.videhub.data.SettingsManager.getContentCountry(context).first()
+            com.videhub.extractor.ExtractorHelper.updateLocalization(lang, country)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("MainActivity", "Failed to load localization settings: ${e.message}")
+        }
+    }
+
+    val canEnterPipState by PipState.canEnterPipFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(canEnterPipState, context) {
+        var ctx: Context? = context
+        while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+            ctx = ctx.baseContext
+        }
+        PipState.applyPipParams(ctx as? android.app.Activity)
     }
     
     val scope = rememberCoroutineScope()
@@ -369,7 +480,8 @@ fun MainScreen() {
             allDownloads.filter { it.playlistId == currentItem.playlistId }.sortedBy { it.playlistIndex }
         } else {
             allDownloads.filter { d ->
-                val path = java.io.File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), d.fileName).absolutePath
+                val dlDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                val path = java.io.File(dlDir, d.fileName).absolutePath
                 val isAudio = com.videhub.utils.FileUtils.isAudio(d, path)
                 isAudio == isMusic && d.playlistId == null
             }
@@ -466,42 +578,7 @@ fun MainScreen() {
             }
         }
         
-        fun syncActiveVideoState() {
-            currentMediaItem = player.currentMediaItem
-            hasActiveVideo = currentMediaItem != null &&
-                    player.playbackState != androidx.media3.common.Player.STATE_IDLE &&
-                    player.playbackState != androidx.media3.common.Player.STATE_ENDED
-        }
-        syncActiveVideoState()
-
-        val listener = object : androidx.media3.common.Player.Listener {
-            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                syncActiveVideoState()
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                syncActiveVideoState()
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                syncActiveVideoState()
-            }
-
-            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) {
-                    com.videhub.PipState.videoAspectRatio = android.util.Rational(videoSize.width, videoSize.height)
-                    if (com.videhub.PipState.isActive.value && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                        try {
-                            val aspect = com.videhub.PipState.videoAspectRatio!!
-                            val safeAspect = if (aspect.toFloat() < 0.4184f) android.util.Rational(4184, 10000) else if (aspect.toFloat() > 2.39f) android.util.Rational(239, 100) else aspect
-                            val builder = android.app.PictureInPictureParams.Builder().setAspectRatio(safeAspect)
-                            (context as? android.app.Activity)?.setPictureInPictureParams(builder.build())
-                        } catch (e: Exception) {}
-                    }
-                }
-            }
-        }
-        player.addListener(listener)
+        // Player listener lifecycle is managed by DisposableEffect(mediaPlayer) below to avoid leaking on Activity recreation.
 
         launch {
             com.videhub.QueueManager.skipToNextEvent.collect {
@@ -521,11 +598,12 @@ fun MainScreen() {
                     if (nextItem != null && (isCurrentLocal || !com.videhub.QueueManager.isLocal(nextItem.url))) {
                         navigateToPlayer(nextItem.url, nextItem.title, nextItem.thumbnailUrl, MiniPlayerState.isMusicMode.value, preserveFs)
                     } else {
-                        if (isCurrentLocal) {
+                        if (isCurrentLocal && !currentUrl.isNullOrBlank()) {
                             val isMusic = MiniPlayerState.isMusicMode.value
-                            val nextD = getNextDownloadedItem(context, currentUrl!!, isMusic)
+                            val nextD = getNextDownloadedItem(context, currentUrl, isMusic)
                             if (nextD != null) {
-                                val nextPath = java.io.File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), nextD.fileName).absolutePath
+                                val downloadDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                                val nextPath = java.io.File(downloadDir, nextD.fileName).absolutePath
                                 navigateToPlayer(nextPath, nextD.title, nextD.thumbnailUrl, isMusic, preserveFs)
                             }
                             return@collect
@@ -559,6 +637,46 @@ fun MainScreen() {
                     com.videhub.service.BackgroundAutoplayHandler.handleAutoplay(context, player) { com.videhub.QueueManager.skipToPrevious() }
                 }
             }
+        }
+    }
+
+    DisposableEffect(mediaPlayer) {
+        val player = mediaPlayer ?: return@DisposableEffect onDispose {}
+        fun syncActiveVideoState() {
+            currentMediaItem = player.currentMediaItem
+            hasActiveVideo = currentMediaItem != null &&
+                    player.playbackState != androidx.media3.common.Player.STATE_IDLE &&
+                    player.playbackState != androidx.media3.common.Player.STATE_ENDED
+        }
+        syncActiveVideoState()
+
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                syncActiveVideoState()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                syncActiveVideoState()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                syncActiveVideoState()
+            }
+
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    com.videhub.PipState.videoAspectRatio = android.util.Rational(videoSize.width, videoSize.height)
+                    var ctx: Context? = context
+                    while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+                        ctx = ctx.baseContext
+                    }
+                    com.videhub.PipState.applyPipParams(ctx as? android.app.Activity)
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
         }
     }
 

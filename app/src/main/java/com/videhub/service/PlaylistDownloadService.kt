@@ -31,36 +31,75 @@ class PlaylistDownloadService : Service() {
     private val channelId = "DownloadChannel"
     private var notificationId = 3000
 
+    companion object {
+        @Volatile
+        private var activeInstance: PlaylistDownloadService? = null
+
+        fun cancelPlaylistById(pId: String) {
+            activeInstance?.cancelPlaylist(pId)
+        }
+
+        fun cancelByNotificationId(notifId: Int) {
+            activeInstance?.cancelById(notifId)
+        }
+    }
+
     private val downloadJobs = ConcurrentHashMap<Int, Job>()
     private val activePlaylists = ConcurrentHashMap<String, Int>()
     private val FOREGROUND_NOTIFICATION_ID = 20000
 
-    private fun ensureForegroundStarted() {
-        val foregroundNotification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("VideHub Playlist Downloads")
-            .setContentText("Playlist download service active")
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOngoing(true)
-            .build()
+    private fun notifySafely(id: Int, notification: android.app.Notification) {
+        try {
+            notificationManager.notify(id, notification)
+        } catch (e: SecurityException) {
+            Log.w("PlaylistDownloadService", "Notification permission denied for id=$id: ${e.message}")
+        } catch (e: RuntimeException) {
+            Log.w("PlaylistDownloadService", "Failed to post notification id=$id: ${e.message}")
+        }
+    }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(FOREGROUND_NOTIFICATION_ID, foregroundNotification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(FOREGROUND_NOTIFICATION_ID, foregroundNotification)
+    private fun stopForegroundSafely(removeNotification: Boolean) {
+        try {
+            val mode = if (removeNotification) {
+                androidx.core.app.ServiceCompat.STOP_FOREGROUND_REMOVE
+            } else {
+                androidx.core.app.ServiceCompat.STOP_FOREGROUND_DETACH
+            }
+            androidx.core.app.ServiceCompat.stopForeground(this, mode)
+        } catch (e: Exception) {
+            Log.w("PlaylistDownloadService", "stopForeground failed: ${e.message}")
+        }
+    }
+
+    private fun ensureForegroundStarted() {
+        try {
+            val foregroundNotification = NotificationCompat.Builder(this, channelId)
+                .setContentTitle("VideHub Playlist Downloads")
+                .setContentText("Playlist download service active")
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setOngoing(true)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(FOREGROUND_NOTIFICATION_ID, foregroundNotification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(FOREGROUND_NOTIFICATION_ID, foregroundNotification)
+            }
+        } catch (e: Exception) {
+            Log.e("PlaylistDownloadService", "Unable to start foreground: ${e.message}", e)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = android.app.NotificationChannel(
-                channelId,
-                "Downloads",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            notificationManager.createNotificationChannel(channel)
-        }
+        val channel = android.app.NotificationChannel(
+            channelId,
+            "Downloads",
+            NotificationManager.IMPORTANCE_LOW
+        )
+        notificationManager.createNotificationChannel(channel)
         ensureForegroundStarted()
     }
 
@@ -69,7 +108,7 @@ class PlaylistDownloadService : Service() {
 
         if (intent == null) {
             if (activePlaylists.isEmpty() && downloadJobs.isEmpty()) {
-                stopForeground(true)
+                stopForegroundSafely(removeNotification = true)
                 stopSelf()
             }
             return START_NOT_STICKY
@@ -81,7 +120,7 @@ class PlaylistDownloadService : Service() {
                 cancelPlaylist(pId)
             }
             if (activePlaylists.isEmpty() && downloadJobs.isEmpty()) {
-                stopForeground(true)
+                stopForegroundSafely(removeNotification = true)
                 stopSelf()
             }
             return START_NOT_STICKY
@@ -114,22 +153,28 @@ class PlaylistDownloadService : Service() {
         var playlistThumbnail = intent.getStringExtra("playlistThumbnail") ?: ""
 
         if ((urls == null || urls.isEmpty()) && singleUrl == null) {
-            stopForeground(true)
-            stopSelf(startId)
+            if (activePlaylists.isEmpty() && downloadJobs.isEmpty()) {
+                stopForegroundSafely(removeNotification = true)
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
 
         notificationId++
         val currentNotificationId = notificationId
 
-        val cancelIntent = Intent(this, PlaylistDownloadService::class.java).apply {
-            action = "CANCEL_$currentNotificationId"
+        val initialPlaylistId = playlistId ?: singleUrl
+        val cancelIntent = Intent(this, DownloadCancelReceiver::class.java).apply {
+            action = DownloadCancelReceiver.ACTION_CANCEL_DOWNLOAD
+            putExtra("notificationId", currentNotificationId)
+            putExtra("playlistId", initialPlaylistId)
         }
-        val cancelPending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(this, currentNotificationId, cancelIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        } else {
-            PendingIntent.getService(this, currentNotificationId, cancelIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        }
+        val cancelPending = PendingIntent.getBroadcast(
+            this,
+            currentNotificationId,
+            cancelIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
 
         val initialNotif = NotificationCompat.Builder(this, channelId)
             .setContentTitle(playlistName ?: "Downloading Playlist")
@@ -140,10 +185,15 @@ class PlaylistDownloadService : Service() {
             .addAction(android.R.drawable.ic_delete, "Cancel", cancelPending)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(currentNotificationId, initialNotif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(currentNotificationId, initialNotif)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(currentNotificationId, initialNotif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(currentNotificationId, initialNotif)
+            }
+        } catch (e: Exception) {
+            Log.e("PlaylistDownloadService", "Error promoting initial notification to foreground: ${e.message}", e)
+            notifySafely(currentNotificationId, initialNotif)
         }
 
         val job = serviceScope.launch {
@@ -153,7 +203,13 @@ class PlaylistDownloadService : Service() {
                 activePlaylists[pId] = currentNotificationId
 
                 // If info not extracted yet, insert PREPARING state into Room immediately
-                if (urls == null || urls!!.isEmpty()) {
+                if (urls.isNullOrEmpty()) {
+                    val extractUrl = singleUrl
+                    if (extractUrl.isNullOrBlank()) {
+                        db.downloadedPlaylistDao().updatePlaylistState(pId, "FAILED")
+                        notificationManager.cancel(currentNotificationId)
+                        return@launch
+                    }
                     db.downloadedPlaylistDao().insertPlaylist(
                         DownloadedPlaylistEntity(
                             playlistId = pId,
@@ -167,7 +223,7 @@ class PlaylistDownloadService : Service() {
                     )
 
                     updateNotification(currentNotificationId, playlistName ?: "Playlist", "Fetching playlist info...", 0, true, cancelPending)
-                    val info = ExtractorHelper.getPlaylistInfo(singleUrl!!)
+                    val info = ExtractorHelper.getPlaylistInfo(extractUrl)
                     val streamItems = info.relatedItems.filterIsInstance<org.schabi.newpipe.extractor.stream.StreamInfoItem>()
                     urls = java.util.ArrayList(streamItems.map { it.url })
                     titles = java.util.ArrayList(streamItems.map { it.name })
@@ -179,20 +235,22 @@ class PlaylistDownloadService : Service() {
                         if (s > 0) String.format(java.util.Locale.US, "%d:%02d", m, sec) else ""
                     })
                     channels = java.util.ArrayList(streamItems.map { it.uploaderName ?: "" })
-                    playlistId = info.url ?: singleUrl
+                    playlistId = info.url ?: extractUrl
                     playlistName = info.name
                     if (playlistThumbnail.isBlank()) {
                         playlistThumbnail = info.thumbnails?.firstOrNull()?.url ?: thumbnails?.firstOrNull { it.isNotBlank() } ?: ""
                     }
                 }
 
-                if (urls == null || urls!!.isEmpty() || titles == null || urls!!.size != titles!!.size) {
+                val safeUrls = urls
+                val safeTitles = titles
+                if (safeUrls.isNullOrEmpty() || safeTitles == null || safeUrls.size != safeTitles.size) {
                     db.downloadedPlaylistDao().updatePlaylistState(pId, "FAILED")
                     notificationManager.cancel(currentNotificationId)
                     return@launch
                 }
 
-                val total = urls!!.size
+                val total = safeUrls.size
                 val rawPlaylistThumb = playlistThumbnail.ifBlank { thumbnails?.firstOrNull { it.isNotBlank() } ?: "" }
                 val finalPlaylistThumb = if (rawPlaylistThumb.isNotBlank()) {
                     com.videhub.utils.ThumbnailDownloader.downloadThumbnail(
@@ -214,7 +272,7 @@ class PlaylistDownloadService : Service() {
                         progress = 0,
                         downloadedBytes = 0L,
                         totalBytes = 0L,
-                        currentVideoTitle = titles!!.firstOrNull(),
+                        currentVideoTitle = safeTitles.firstOrNull(),
                         currentVideoIndex = 1,
                         currentVideoProgress = 0
                     )
@@ -222,8 +280,8 @@ class PlaylistDownloadService : Service() {
 
                 // Insert one row per video with state QUEUED
                 for (i in 0 until total) {
-                    val vidUrl = urls!![i]
-                    val vidTitle = titles!![i]
+                    val vidUrl = safeUrls[i]
+                    val vidTitle = safeTitles[i]
                     val vidThumb = thumbnails?.getOrNull(i)?.takeIf { it.isNotBlank() } ?: finalPlaylistThumb
                     val vidDur = durations?.getOrNull(i) ?: ""
                     val vidChan = channels?.getOrNull(i) ?: ""
@@ -269,8 +327,8 @@ class PlaylistDownloadService : Service() {
 
                 // Dispatch downloads to DownloadService strictly ONE BY ONE sequentially
                 for (i in 0 until total) {
-                    val url = urls!![i]
-                    val title = titles!![i]
+                    val url = safeUrls[i]
+                    val title = safeTitles[i]
                     val vidThumb = thumbnails?.getOrNull(i) ?: finalPlaylistThumb
                     val downloadIntent = Intent(this@PlaylistDownloadService, DownloadService::class.java).apply {
                         putExtra("needsExtraction", true)
@@ -283,11 +341,28 @@ class PlaylistDownloadService : Service() {
                         putExtra("playlistIndex", i)
                         putExtra("isAudioOnly", isAudioOnly)
                     }
-                    androidx.core.content.ContextCompat.startForegroundService(this@PlaylistDownloadService, downloadIntent)
+                    try {
+                        androidx.core.content.ContextCompat.startForegroundService(this@PlaylistDownloadService, downloadIntent)
+                    } catch (e: Exception) {
+                        Log.w("PlaylistDownloadService", "startForegroundService blocked, falling back to WorkManager: ${e.message}")
+                        DownloadWorker.enqueueDownload(
+                            context = this@PlaylistDownloadService,
+                            videoId = url,
+                            title = title,
+                            thumbnailUrl = vidThumb,
+                            isAudioOnly = isAudioOnly,
+                            playlistId = pId,
+                            playlistName = playlistName,
+                            playlistIndex = i
+                        )
+                    }
 
-                    // Monitor current item download until finished or failed
+                    // Monitor current item download until finished, failed, cancelled, paused, or stalled
                     var isItemDone = false
-                    while (!isItemDone) {
+                    var lastProgressValue = -1
+                    var lastProgressTime = System.currentTimeMillis()
+                    val itemStallTimeoutMs = 3 * 60 * 1000L
+                    while (!isItemDone && kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
                         delay(400L)
                         val allVideos = db.downloadedVideoDao().getPlaylistVideosSync(pId)
                         val readyCount = allVideos.count { it.state == "DONE" }
@@ -295,11 +370,34 @@ class PlaylistDownloadService : Service() {
                         val currentProg = currentVideo?.progress?.coerceIn(0, 100) ?: 0
                         val trackIndex = (readyCount + 1).coerceAtMost(total)
 
+                        if (currentProg != lastProgressValue) {
+                            lastProgressValue = currentProg
+                            lastProgressTime = System.currentTimeMillis()
+                        }
+
                         val overallWeightedProg = if (total > 0) {
                             (((readyCount * 100) + currentProg) / total).coerceIn(0, 100)
                         } else 0
 
-                        if (currentVideo != null && (currentVideo.state == "DONE" || currentVideo.state == "FAILED")) {
+                        val terminalOrPaused = currentVideo == null ||
+                            currentVideo.state == "DONE" ||
+                            currentVideo.state == "FAILED" ||
+                            currentVideo.state == "CANCELLED" ||
+                            currentVideo.state == "PAUSED"
+
+                        if (terminalOrPaused) {
+                            isItemDone = true
+                            if (currentVideo?.state == "CANCELLED") {
+                                break
+                            }
+                        } else if (System.currentTimeMillis() - lastProgressTime > itemStallTimeoutMs) {
+                            Log.w("PlaylistDownloadService", "Item stalled for >3m, advancing playlist: $url")
+                            db.downloadedVideoDao().updateVideoStateWithHeartbeat(
+                                videoId = url,
+                                state = "FAILED",
+                                errorMessage = "Download timed out",
+                                lastUpdatedAt = System.currentTimeMillis()
+                            )
                             isItemDone = true
                         } else {
                             // Update cover summary notification with weighted average percentage
@@ -352,14 +450,12 @@ class PlaylistDownloadService : Service() {
                     .setAutoCancel(true)
                     .build()
 
-                notificationManager.notify(currentNotificationId, successNotif)
+                notifySafely(currentNotificationId, successNotif)
 
             } catch (e: CancellationException) {
-                Log.e("PlaylistDownloadService", "Playlist download cancelled")
+                Log.w("PlaylistDownloadService", "Playlist download cancelled")
                 notificationManager.cancel(currentNotificationId)
-                if (playlistId != null) {
-                    cancelPlaylist(playlistId!!)
-                }
+                playlistId?.let { cancelPlaylist(it) }
                 throw e
             } catch (e: Exception) {
                 Log.e("PlaylistDownloadService", "Error downloading playlist", e)
@@ -368,22 +464,27 @@ class PlaylistDownloadService : Service() {
                 downloadJobs.remove(currentNotificationId)
                 val pId = playlistId ?: singleUrl
                 if (pId != null) activePlaylists.remove(pId)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(STOP_FOREGROUND_DETACH)
-                } else {
-                    stopForeground(false)
-                }
                 if (downloadJobs.isEmpty()) {
+                    stopForegroundSafely(removeNotification = false)
                     stopSelf()
                 }
             }
         }
 
         downloadJobs[currentNotificationId] = job
-        if (playlistId != null) {
-            activePlaylists[playlistId!!] = currentNotificationId
-        }
+        playlistId?.let { activePlaylists[it] = currentNotificationId }
         return START_NOT_STICKY
+    }
+
+    private fun cancelById(id: Int) {
+        val pId = activePlaylists.entries.find { it.value == id }?.key
+        if (pId != null) {
+            cancelPlaylist(pId)
+        } else {
+            downloadJobs[id]?.cancel()
+            downloadJobs.remove(id)
+            notificationManager.cancel(id)
+        }
     }
 
     private fun cancelPlaylist(pId: String) {
@@ -428,13 +529,14 @@ class PlaylistDownloadService : Service() {
             .setOngoing(true)
             .setProgress(100, progress, indeterminate)
             .addAction(android.R.drawable.ic_delete, "Cancel", cancelPending)
-        notificationManager.notify(id, builder.build())
+        notifySafely(id, builder.build())
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         super.onDestroy()
+        if (activeInstance === this) activeInstance = null
         serviceJob.cancel()
     }
 }

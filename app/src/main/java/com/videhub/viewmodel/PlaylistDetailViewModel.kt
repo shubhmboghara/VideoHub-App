@@ -117,7 +117,7 @@ class PlaylistDetailViewModel : ViewModel() {
             }
 
             combine(playlistMetaFlow, videosFlow, downloadsFlow) { (playlistTitle, customCover), rawVideos, downloads ->
-                val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
                 val mappedItems = rawVideos.mapIndexed { index, rawItem ->
                     when (rawItem) {
                         is PlaylistVideoEntity -> {
@@ -139,8 +139,8 @@ class PlaylistDetailViewModel : ViewModel() {
                                 downloadState = if (fileExists) "DONE" else download?.state,
                                 downloadProgress = download?.progress ?: 0,
                                 bytesDownloaded = download?.bytesDownloaded ?: 0L,
-                                totalBytes = download?.totalBytes ?: (if (fileExists) file!!.length() else 0L),
-                                localFilePath = if (fileExists) file!!.absolutePath else null,
+                                totalBytes = download?.totalBytes ?: (if (fileExists) (file?.length() ?: 0L) else 0L),
+                                localFilePath = if (fileExists) file?.absolutePath else null,
                                 isAudioOnly = download?.isAudioOnly ?: false,
                                 originalIndex = index
                             )
@@ -163,8 +163,8 @@ class PlaylistDetailViewModel : ViewModel() {
                                 downloadState = if (fileExists) "DONE" else rawItem.state,
                                 downloadProgress = rawItem.progress,
                                 bytesDownloaded = rawItem.bytesDownloaded,
-                                totalBytes = if (fileExists) file!!.length() else rawItem.totalBytes,
-                                localFilePath = if (fileExists) file!!.absolutePath else null,
+                                totalBytes = if (fileExists) (file?.length() ?: rawItem.totalBytes) else rawItem.totalBytes,
+                                localFilePath = if (fileExists) file?.absolutePath else null,
                                 isAudioOnly = rawItem.isAudioOnly,
                                 originalIndex = index
                             )
@@ -273,9 +273,18 @@ class PlaylistDetailViewModel : ViewModel() {
         item: PlaylistVideoUiItem,
         onSuccess: () -> Unit
     ) {
-        // Cancel any previous pending deletion job and finalize its file delete
+        // Cancel any previous pending deletion job and finalize its file delete off the main thread
         pendingDeletionJob?.cancel()
-        pendingFileToDelete?.delete()
+        val previousPendingFile = pendingFileToDelete
+        if (previousPendingFile != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    if (previousPendingFile.exists()) previousPendingFile.delete()
+                } catch (e: Exception) {
+                    android.util.Log.w("PlaylistDetailViewModel", "Failed to delete previous file: ${e.message}")
+                }
+            }
+        }
 
         val filePath = item.localFilePath
         val targetFile = if (!filePath.isNullOrBlank()) File(filePath) else null
@@ -317,7 +326,7 @@ class PlaylistDetailViewModel : ViewModel() {
 
         viewModelScope.launch(Dispatchers.IO) {
             val db = AppDatabase.getDatabase(context)
-            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
             val targetFile = pendingFileToDelete ?: File(downloadsDir, "${item.videoId}.mp4")
 
             db.downloadedVideoDao().insertDownload(
@@ -433,12 +442,27 @@ class PlaylistDetailViewModel : ViewModel() {
             putExtra("isAudioOnly", isAudioOnly)
             putExtra("quality", quality)
         }
-        androidx.core.content.ContextCompat.startForegroundService(context, intent)
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(context, intent)
+        } catch (e: Exception) {
+            android.util.Log.w("PlaylistDetailViewModel", "Unable to start PlaylistDownloadService: ${e.message}", e)
+            android.widget.Toast.makeText(context, "Unable to start download right now", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
         pendingDeletionJob?.cancel()
-        pendingFileToDelete?.delete()
+        val fileToDelete = pendingFileToDelete
+        pendingFileToDelete = null
+        if (fileToDelete != null) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                try {
+                    if (fileToDelete.exists()) fileToDelete.delete()
+                } catch (e: Exception) {
+                    android.util.Log.w("PlaylistDetailViewModel", "Failed to delete pending file on clear: ${e.message}")
+                }
+            }
+        }
     }
 }

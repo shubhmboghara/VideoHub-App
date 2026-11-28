@@ -4,13 +4,36 @@ import android.content.Context
 import com.videhub.ui.screens.extractYouTubeId
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 object ThumbnailDownloader {
+    private fun sanitizeFileKey(rawId: String): String {
+        val cleaned = rawId.replace(Regex("[^a-zA-Z0-9\\-_]"), "_").trim('_')
+        if (cleaned.isBlank()) return ""
+        return if (cleaned.length > 80) {
+            "${cleaned.take(64)}_${rawId.hashCode().toUInt().toString(16)}"
+        } else {
+            cleaned
+        }
+    }
+
+    private fun resolveConfinedFile(thumbnailsDir: File, fileName: String): File? {
+        val candidate = File(thumbnailsDir, fileName)
+        return try {
+            val baseCanonical = thumbnailsDir.canonicalPath
+            val targetCanonical = candidate.canonicalPath
+            if (targetCanonical.startsWith(baseCanonical + File.separator)) candidate else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun downloadThumbnail(context: Context, videoId: String, urlString: String?): String? {
-        val safeVideoId = videoId.replace(Regex("[^a-zA-Z0-9\\-_.]"), "_").trim()
+        val safeVideoId = sanitizeFileKey(videoId)
         if (safeVideoId.isBlank()) return urlString
 
         return withContext(Dispatchers.IO) {
@@ -20,7 +43,7 @@ object ThumbnailDownloader {
                     thumbnailsDir.mkdirs()
                 }
                 
-                val file = File(thumbnailsDir, "${safeVideoId}.jpg")
+                val file = resolveConfinedFile(thumbnailsDir, "${safeVideoId}.jpg") ?: return@withContext urlString
                 if (file.exists() && file.length() > 0L) {
                     return@withContext "file://${file.absolutePath}"
                 }
@@ -49,11 +72,14 @@ object ThumbnailDownloader {
                 val connection = url.openConnection()
                 connection.connectTimeout = 10000
                 connection.readTimeout = 10000
-                
-                connection.getInputStream().use { input ->
-                    FileOutputStream(file).use { output ->
-                        input.copyTo(output)
+                try {
+                    connection.getInputStream().use { input ->
+                        FileOutputStream(file).use { output ->
+                            input.copyTo(output)
+                        }
                     }
+                } finally {
+                    (connection as? HttpURLConnection)?.disconnect()
                 }
                 
                 if (file.exists() && file.length() > 0L) {
@@ -61,6 +87,8 @@ object ThumbnailDownloader {
                 }
                 
                 urlString
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // Retry with YouTube high quality default thumbnail URL
                 val ytId = extractYouTubeId(videoId) ?: extractYouTubeId(urlString)
@@ -68,19 +96,25 @@ object ThumbnailDownloader {
                     try {
                         val thumbnailsDir = File(context.filesDir, "thumbnails")
                         if (!thumbnailsDir.exists()) thumbnailsDir.mkdirs()
-                        val file = File(thumbnailsDir, "${safeVideoId}.jpg")
+                        val file = resolveConfinedFile(thumbnailsDir, "${safeVideoId}.jpg") ?: return@withContext urlString
                         val ytUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg"
                         val conn = URL(ytUrl).openConnection()
                         conn.connectTimeout = 10000
                         conn.readTimeout = 10000
-                        conn.getInputStream().use { input ->
-                            FileOutputStream(file).use { output ->
-                                input.copyTo(output)
+                        try {
+                            conn.getInputStream().use { input ->
+                                FileOutputStream(file).use { output ->
+                                    input.copyTo(output)
+                                }
                             }
+                        } finally {
+                            (conn as? HttpURLConnection)?.disconnect()
                         }
                         if (file.exists() && file.length() > 0L) {
                             return@withContext "file://${file.absolutePath}"
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (_: Exception) {}
                 }
                 urlString

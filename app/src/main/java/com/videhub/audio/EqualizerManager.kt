@@ -88,8 +88,9 @@ object EqualizerManager {
         try {
             equalizer = Equalizer(0, audioSessionId).apply {
                 val numBands = numberOfBands
-                val minLevel = bandLevelRange[0]
-                val maxLevel = bandLevelRange[1]
+                val range = bandLevelRange
+                val minLevel = range?.getOrNull(0) ?: (-1500).toShort()
+                val maxLevel = range?.getOrNull(1) ?: 1500.toShort()
                 _minBandLevel.value = minLevel
                 _maxBandLevel.value = maxLevel
 
@@ -154,13 +155,14 @@ object EqualizerManager {
     }
 
     fun setBassStrength(strength: Short) {
-        _bassStrength.value = strength
-        prefs?.edit()?.putInt(KEY_BASS_STRENGTH, strength.toInt())?.apply()
+        val clamped = strength.toInt().coerceIn(0, 1000).toShort()
+        _bassStrength.value = clamped
+        prefs?.edit()?.putInt(KEY_BASS_STRENGTH, clamped.toInt())?.apply()
         try {
             bassBoost?.let {
                 if (it.strengthSupported) {
-                    it.setStrength(strength)
-                    it.enabled = _isEnabled.value && strength > 0
+                    it.setStrength(clamped)
+                    it.enabled = _isEnabled.value && clamped > 0
                 }
             }
         } catch (e: Exception) {
@@ -169,13 +171,14 @@ object EqualizerManager {
     }
 
     fun setVirtualizerStrength(strength: Short) {
-        _virtualizerStrength.value = strength
-        prefs?.edit()?.putInt(KEY_VIRTUALIZER_STRENGTH, strength.toInt())?.apply()
+        val clamped = strength.toInt().coerceIn(0, 1000).toShort()
+        _virtualizerStrength.value = clamped
+        prefs?.edit()?.putInt(KEY_VIRTUALIZER_STRENGTH, clamped.toInt())?.apply()
         try {
             virtualizer?.let {
                 if (it.strengthSupported) {
-                    it.setStrength(strength)
-                    it.enabled = _isEnabled.value && strength > 0
+                    it.setStrength(clamped)
+                    it.enabled = _isEnabled.value && clamped > 0
                 }
             }
         } catch (e: Exception) {
@@ -336,15 +339,12 @@ object EqualizerManager {
     }
 
     fun release() {
-        try {
-            equalizer?.release()
-            bassBoost?.release()
-            virtualizer?.release()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error releasing audio effects: ${e.message}")
-        }
+        try { equalizer?.release() } catch (e: Exception) { Log.e(TAG, "Error releasing equalizer: ${e.message}") }
+        try { bassBoost?.release() } catch (e: Exception) { Log.e(TAG, "Error releasing bassBoost: ${e.message}") }
+        try { virtualizer?.release() } catch (e: Exception) { Log.e(TAG, "Error releasing virtualizer: ${e.message}") }
         equalizer = null
         bassBoost = null
         virtualizer = null
+        currentSessionId = 0
     }
 }

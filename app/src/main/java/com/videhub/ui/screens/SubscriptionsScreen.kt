@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.videhub.data.AppDatabase
 import com.videhub.data.entity.ChannelEntity
 import com.videhub.extractor.ExtractorHelper
@@ -50,7 +51,7 @@ fun SubscriptionsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isOnline by remember { NetworkUtils.getNetworkStatusFlow(context) }
-        .collectAsState(initial = NetworkUtils.isNetworkAvailable(context))
+        .collectAsStateWithLifecycle(initialValue = NetworkUtils.isNetworkAvailable(context))
 
     var channels by remember { mutableStateOf<List<ChannelEntity>>(sharedViewModel.subscribedChannelsCache) }
     var isInitialLoadingChannels by remember { mutableStateOf(sharedViewModel.isInitialSubLoadingCache) }
@@ -482,7 +483,7 @@ fun SubscriptionsScreen(
                             if (channels.isNotEmpty()) {
                                 // ── 1. Top Subscribed Channel Avatar Strip (Exact YouTube replica) ────
                                 item(key = "subscriptions_channel_carousel") {
-                                    val liveKeys by com.videhub.utils.ChannelLiveStatusManager.liveChannelKeys.collectAsState()
+                                    val liveKeys by com.videhub.utils.ChannelLiveStatusManager.liveChannelKeys.collectAsStateWithLifecycle()
 
                                     LazyRow(
                                         modifier = Modifier

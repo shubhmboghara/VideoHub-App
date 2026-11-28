@@ -460,13 +460,34 @@ object DataBackupManager {
         }
     }
 
+    private const val MAX_BACKUP_FILE_BYTES = 25L * 1024L * 1024L // 25 MB safety cap
+
+    private fun readUriTextBounded(context: Context, uri: Uri): String? {
+        val input = context.contentResolver.openInputStream(uri) ?: return null
+        return input.use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = stream.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total > MAX_BACKUP_FILE_BYTES) {
+                    throw IllegalArgumentException("Backup file exceeds the 25 MB size limit.")
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }
+
     suspend fun inspectUri(context: Context, uri: Uri): Pair<String, BackupSummary>? = withContext(Dispatchers.IO) {
         try {
-            val text = context.contentResolver.openInputStream(uri)?.use { input ->
-                input.bufferedReader(Charsets.UTF_8).readText()
-            } ?: return@withContext null
+            val text = readUriTextBounded(context, uri) ?: return@withContext null
             val summary = inspectBackupJson(text) ?: return@withContext null
             text to summary
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -479,9 +500,8 @@ object DataBackupManager {
         restorePreferences: Boolean = true
     ): ImportResult = withContext(Dispatchers.IO) {
         try {
-            val text = context.contentResolver.openInputStream(uri)?.use { input ->
-                input.bufferedReader(Charsets.UTF_8).readText()
-            } ?: return@withContext ImportResult(false, errorMessage = "Could not open the selected file.")
+            val text = readUriTextBounded(context, uri)
+                ?: return@withContext ImportResult(false, errorMessage = "Could not open the selected file.")
             importFromJsonString(
                 context = context,
                 jsonText = text,
@@ -489,6 +509,8 @@ object DataBackupManager {
                 restorePreferences = restorePreferences,
                 restoreDownloadsMetadata = false
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             ImportResult(false, errorMessage = e.message ?: "Import failed")
         }

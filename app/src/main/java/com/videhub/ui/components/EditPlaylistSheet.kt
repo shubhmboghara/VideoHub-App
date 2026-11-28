@@ -141,7 +141,10 @@ fun rememberPlaylistAmbientColors(
                         }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("EditPlaylistSheet", "Ambient palette extraction failed: ${e.message}")
             }
         }
     }
@@ -159,44 +162,73 @@ fun rememberPlaylistAmbientColors(
     return animatedLeft to animatedRight
 }
 
+private const val MAX_PLAYLIST_COVER_BYTES = 10L * 1024L * 1024L
+
 private suspend fun copyUriToInternalPlaylistCover(context: Context, uri: Uri): String? =
     withContext(Dispatchers.IO) {
+        var destFile: File? = null
         try {
             val dir = File(context.filesDir, "playlist_covers").apply {
                 if (!exists()) mkdirs()
             }
-            val destFile = File(dir, "playlist_cover_${System.currentTimeMillis()}.jpg")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output)
+            val file = File(dir, "playlist_cover_${System.currentTimeMillis()}.jpg")
+            destFile = file
+            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(file).use { output ->
+                    val buffer = ByteArray(8192)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        if (total > MAX_PLAYLIST_COVER_BYTES) {
+                            throw java.io.IOException("Selected cover image exceeds 10 MB limit")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    total
                 }
-            }
-            if (destFile.exists() && destFile.length() > 0L) {
-                destFile.absolutePath
+            } ?: 0L
+            if (copied > 0L && file.exists() && file.length() > 0L) {
+                file.absolutePath
             } else {
+                file.delete()
                 null
             }
-        } catch (_: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            destFile?.delete()
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("EditPlaylistSheet", "Failed to copy playlist cover: ${e.message}")
+            destFile?.delete()
             null
         }
     }
 
 private suspend fun saveBitmapToInternalPlaylistCover(context: Context, bitmap: Bitmap): String? =
     withContext(Dispatchers.IO) {
+        var destFile: File? = null
         try {
             val dir = File(context.filesDir, "playlist_covers").apply {
                 if (!exists()) mkdirs()
             }
-            val destFile = File(dir, "playlist_cover_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(destFile).use { out ->
+            val file = File(dir, "playlist_cover_${System.currentTimeMillis()}.jpg")
+            destFile = file
+            FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
             }
-            if (destFile.exists() && destFile.length() > 0L) {
-                destFile.absolutePath
+            if (file.exists() && file.length() > 0L) {
+                file.absolutePath
             } else {
+                file.delete()
                 null
             }
-        } catch (_: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            destFile?.delete()
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("EditPlaylistSheet", "Failed to save playlist cover bitmap: ${e.message}")
+            destFile?.delete()
             null
         }
     }

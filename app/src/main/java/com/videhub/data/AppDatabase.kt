@@ -277,8 +277,8 @@ abstract class AppDatabase : RoomDatabase() {
                             currentHash = cursor.getString(0)
                         }
                     }
-                } catch (_: Throwable) {
-                    // room_master_table might not exist yet
+                } catch (e: Exception) {
+                    Log.d(TAG, "room_master_table not readable yet: ${e.message}")
                 }
 
                 val needsRebuild = currentVersion != CURRENT_VERSION ||
@@ -306,17 +306,21 @@ abstract class AppDatabase : RoomDatabase() {
                         sqliteDb.execSQL("PRAGMA foreign_keys = ON")
                     }
                 }
-            } catch (t: Throwable) {
-                Log.e(TAG, "Pre-flight SQLite heal encountered unrecoverable error, deleting DB file", t)
+            } catch (e: Exception) {
+                Log.e(TAG, "Pre-flight SQLite heal encountered unrecoverable error, deleting DB file", e)
                 try {
                     sqliteDb?.close()
-                } catch (_: Throwable) {}
+                } catch (closeErr: Exception) {
+                    Log.w(TAG, "Failed to close damaged SQLite handle: ${closeErr.message}")
+                }
                 sqliteDb = null
                 deleteDatabaseFiles(appContext)
             } finally {
                 try {
                     sqliteDb?.close()
-                } catch (_: Throwable) {}
+                } catch (closeErr: Exception) {
+                    Log.w(TAG, "Failed to close SQLite handle in finally: ${closeErr.message}")
+                }
             }
         }
 
@@ -335,7 +339,8 @@ abstract class AppDatabase : RoomDatabase() {
                             }
                         }
                     }
-                } catch (_: Throwable) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "Schema inspection failed for ${spec.name}: ${e.message}")
                     return false
                 }
                 if (existingCols.isEmpty()) return false
@@ -368,7 +373,9 @@ abstract class AppDatabase : RoomDatabase() {
                         }
                     }
                 }
-            } catch (_: Throwable) {}
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not inspect existing columns for ${spec.name}: ${e.message}")
+            }
 
             val tempTableName = "_temp_migration_${spec.name}"
             sqliteDb.execSQL("DROP TABLE IF EXISTS `$tempTableName`")
@@ -396,7 +403,7 @@ abstract class AppDatabase : RoomDatabase() {
                     sqliteDb.execSQL(
                         "INSERT OR IGNORE INTO `$tempTableName` ($targetColumns) SELECT $selectExpressions FROM `${spec.name}`"
                     )
-                } catch (e: Throwable) {
+                } catch (e: Exception) {
                     Log.w(TAG, "Could not copy rows for ${spec.name}: ${e.message}")
                 }
             }
@@ -414,7 +421,9 @@ abstract class AppDatabase : RoomDatabase() {
                 val dbFile = appContext.getDatabasePath(DB_NAME)
                 SQLiteDatabase.deleteDatabase(dbFile)
                 appContext.deleteDatabase(DB_NAME)
-            } catch (_: Throwable) {}
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to delete damaged database files: ${e.message}")
+            }
         }
 
         private fun buildDatabaseInstance(appContext: Context): AppDatabase {
@@ -423,7 +432,6 @@ abstract class AppDatabase : RoomDatabase() {
                 AppDatabase::class.java,
                 DB_NAME
             )
-            .allowMainThreadQueries()
             .fallbackToDestructiveMigration(true)
             .fallbackToDestructiveMigrationOnDowngrade(true)
             .build()
@@ -442,7 +450,9 @@ abstract class AppDatabase : RoomDatabase() {
             synchronized(this) {
                 try {
                     INSTANCE?.close()
-                } catch (_: Throwable) {}
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to close DB instance during test reset: ${e.message}")
+                }
                 INSTANCE = null
             }
         }
@@ -458,11 +468,13 @@ abstract class AppDatabase : RoomDatabase() {
                 val db = buildDatabaseInstance(appContext)
                 db.openHelper.writableDatabase
                 return db
-            } catch (t: Throwable) {
-                Log.e(TAG, "Room open failed after pre-flight heal: ${t.message}. Resetting DB.", t)
+            } catch (e: Exception) {
+                Log.e(TAG, "Room open failed after pre-flight heal: ${e.message}. Resetting DB.", e)
                 try {
                     INSTANCE?.close()
-                } catch (_: Throwable) {}
+                } catch (closeErr: Exception) {
+                    Log.w(TAG, "Failed to close failed Room DB handle: ${closeErr.message}")
+                }
                 INSTANCE = null
             }
 
@@ -471,8 +483,8 @@ abstract class AppDatabase : RoomDatabase() {
             val freshDb = buildDatabaseInstance(appContext)
             try {
                 freshDb.openHelper.writableDatabase
-            } catch (t: Throwable) {
-                Log.e(TAG, "Error opening fresh database: ${t.message}", t)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error opening fresh database: ${e.message}", e)
             }
             return freshDb
         }

@@ -221,7 +221,7 @@ fun PlayerScreen(
     var offlineStreamUri by remember(videoUrl) { mutableStateOf<String?>(null) }
     var offlineAudioUri by remember(videoUrl) { mutableStateOf<String?>(null) }
     val isOnline by remember { com.videhub.utils.NetworkUtils.getNetworkStatusFlow(context) }
-        .collectAsState(initial = com.videhub.utils.NetworkUtils.isNetworkAvailable(context))
+        .collectAsStateWithLifecycle(initialValue = com.videhub.utils.NetworkUtils.isNetworkAvailable(context))
 
     LaunchedEffect(isOnline) {
         val isLocal = videoUrl.startsWith("/") || videoUrl.startsWith("file://") || videoUrl.startsWith("content://")
@@ -468,21 +468,24 @@ fun PlayerScreen(
         val isLocal = videoUrl.startsWith("/") || videoUrl.startsWith("file://") || videoUrl.startsWith("content://")
         try {
             var audioUrlForMerge: String? = offlineAudioUri
+            val offlineUriSnapshot = offlineStreamUri
             val uri = if (isLocal) {
                 if (videoUrl.startsWith("/")) android.net.Uri.fromFile(java.io.File(videoUrl)).toString() else videoUrl
-            } else if (offlineStreamUri != null) {
-                offlineStreamUri!!
+            } else if (offlineUriSnapshot != null) {
+                offlineUriSnapshot
             } else {
                 val info = streamInfo ?: return@LaunchedEffect
-                val isLive = (info.streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM || 
+                val hlsUrl = info.hlsUrl
+                val dashUrl = info.dashMpdUrl
+                val isLive = (info.streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM ||
                               info.streamType == org.schabi.newpipe.extractor.stream.StreamType.AUDIO_LIVE_STREAM ||
-                              info.duration <= 0L) && (!info.hlsUrl.isNullOrBlank() || !info.dashMpdUrl.isNullOrBlank())
+                              info.duration <= 0L) && (!hlsUrl.isNullOrBlank() || !dashUrl.isNullOrBlank())
 
                 val audioOnly = (info.audioStreams ?: emptyList()).filter { !it.content.isNullOrBlank() }
-                if (isLive && !info.hlsUrl.isNullOrBlank()) {
-                    info.hlsUrl!!
-                } else if (isLive && !info.dashMpdUrl.isNullOrBlank()) {
-                    info.dashMpdUrl!!
+                if (isLive && !hlsUrl.isNullOrBlank()) {
+                    hlsUrl
+                } else if (isLive && !dashUrl.isNullOrBlank()) {
+                    dashUrl
                 } else if (isAudioOnlyDownload && audioOnly.isNotEmpty()) {
                     audioOnly.maxByOrNull { it.averageBitrate }?.content ?: ""
                 } else {
@@ -599,13 +602,14 @@ fun PlayerScreen(
                         val wasPlaying = player.playWhenReady || player.isPlaying
                         val realPlayer = com.videhub.service.MediaSessionManager.player
                         
+                        val mergeAudioUrl = audioUrlForMerge
                         if (realPlayer != null) {
                             realPlayer.stop()
                             realPlayer.clearMediaItems()
-                            if (audioUrlForMerge != null) {
+                            if (mergeAudioUrl != null) {
                                 val dsf = com.videhub.service.MediaSessionManager.dataSourceFactory ?: androidx.media3.datasource.DefaultDataSource.Factory(context)
                                 val videoSource = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsf).createMediaSource(mediaItem)
-                                val audioMediaItem = androidx.media3.common.MediaItem.fromUri(audioUrlForMerge!!)
+                                val audioMediaItem = androidx.media3.common.MediaItem.fromUri(mergeAudioUrl)
                                 val audioSource = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsf).createMediaSource(audioMediaItem)
                                 val mergedSource = androidx.media3.exoplayer.source.MergingMediaSource(false, videoSource, audioSource)
                                 realPlayer.setMediaSource(mergedSource)
@@ -618,10 +622,10 @@ fun PlayerScreen(
                         } else {
                             player.stop()
                             player.clearMediaItems()
-                            if (audioUrlForMerge != null && player is androidx.media3.exoplayer.ExoPlayer) {
+                            if (mergeAudioUrl != null && player is androidx.media3.exoplayer.ExoPlayer) {
                                 val dsf = com.videhub.service.MediaSessionManager.dataSourceFactory ?: androidx.media3.datasource.DefaultDataSource.Factory(context)
                                 val videoSource = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsf).createMediaSource(mediaItem)
-                                val audioMediaItem = androidx.media3.common.MediaItem.fromUri(audioUrlForMerge!!)
+                                val audioMediaItem = androidx.media3.common.MediaItem.fromUri(mergeAudioUrl)
                                 val audioSource = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsf).createMediaSource(audioMediaItem)
                                 val mergedSource = androidx.media3.exoplayer.source.MergingMediaSource(false, videoSource, audioSource)
                                 player.setMediaSource(mergedSource)
@@ -648,6 +652,8 @@ fun PlayerScreen(
                     "No suitable stream found"
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.printStackTrace()
             errorMessage = com.videhub.utils.NetworkUtils.getFriendlyErrorMessage(
@@ -659,10 +665,11 @@ fun PlayerScreen(
 
     LaunchedEffect(streamInfo, errorMessage) {
         val isLocal = videoUrl.startsWith("/") || videoUrl.startsWith("file://") || videoUrl.startsWith("content://")
+        val infoSnapshot = streamInfo
         if (isLocal || errorMessage != null) {
             isRelatedLoading = false
-        } else if (streamInfo != null) {
-            val direct = streamInfo!!.relatedItems
+        } else if (infoSnapshot != null) {
+            val direct = infoSnapshot.relatedItems
                 ?.filterIsInstance<StreamInfoItem>()
                 ?.filter { it.url != videoUrl && !com.videhub.utils.ChannelLiveStatusManager.isScheduledOrUpcomingVideo(it) }
                 ?: emptyList()
@@ -761,6 +768,17 @@ fun PlayerScreen(
         }
     }
 
+    fun setOrientationSafely(act: android.app.Activity?, orientation: Int) {
+        if (act == null || act.isFinishing || act.isDestroyed) return
+        try {
+            act.requestedOrientation = orientation
+        } catch (e: IllegalStateException) {
+            android.util.Log.w("PlayerScreen", "Orientation change ignored by window manager: ${e.message}")
+        } catch (e: SecurityException) {
+            android.util.Log.w("PlayerScreen", "Orientation change denied: ${e.message}")
+        }
+    }
+
     fun switchToMusicMode() {
         forcePortraitAfterExit = false
         if (isFullscreen || isCurrentlyLandscape) {
@@ -769,7 +787,7 @@ fun PlayerScreen(
         isMusicMode = true
         PlayerStateManager.updateMusicMode(true)
         activity?.let {
-            it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            setOrientationSafely(it, ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
             WindowInsetsControllerCompat(it.window, it.window.decorView)
                 .show(WindowInsetsCompat.Type.systemBars())
         }
@@ -785,7 +803,7 @@ fun PlayerScreen(
     ) {
         if (isPipActiveState) return@LaunchedEffect
         activity?.let { act ->
-            act.requestedOrientation = when {
+            val targetOrientation = when {
                 isMiniplayer -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 isFullscreen -> if (isLandscapeVideoOrPortrait) {
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
@@ -796,6 +814,7 @@ fun PlayerScreen(
                 forcePortraitAfterExit -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
+            setOrientationSafely(act, targetOrientation)
         }
     }
 
@@ -1358,13 +1377,13 @@ fun PlayerScreen(
             }
             activity?.let {
                 if (!isMiniplayer) {
-                    it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    setOrientationSafely(it, ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
                 }
                 WindowInsetsControllerCompat(it.window, it.window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
             }
         } else if (!isFullscreen) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            setOrientationSafely(activity, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
         }
     }
 
@@ -1436,7 +1455,7 @@ fun PlayerScreen(
             activity?.let {
                 WindowInsetsControllerCompat(it.window, it.window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
-                it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                setOrientationSafely(it, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
             }
         }
     }
@@ -1583,9 +1602,9 @@ fun PlayerScreen(
     val isStreamLoading = !(isRestoredFromSavedState && isMiniplayer) &&
         streamInfo == null && !isLocalVideoFile && offlineStreamUri == null && errorMessage == null
 
-    val miniLoadingNext by com.videhub.MiniPlayerState.isLoadingNext.collectAsState()
-    val miniSavedPos by com.videhub.MiniPlayerState.lastSavedPosition.collectAsState()
-    val miniSavedDur by com.videhub.MiniPlayerState.lastSavedDuration.collectAsState()
+    val miniLoadingNext by com.videhub.MiniPlayerState.isLoadingNext.collectAsStateWithLifecycle()
+    val miniSavedPos by com.videhub.MiniPlayerState.lastSavedPosition.collectAsStateWithLifecycle()
+    val miniSavedDur by com.videhub.MiniPlayerState.lastSavedDuration.collectAsStateWithLifecycle()
 
     var miniPlayerProgress by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(mediaPlayer, isMiniplayer, isRestoredFromSavedState, miniSavedPos, miniSavedDur) {

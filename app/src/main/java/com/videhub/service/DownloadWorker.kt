@@ -106,14 +106,12 @@ class DownloadWorker(
     private var notificationId = 0
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Downloads",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            notificationManager.createNotificationChannel(channel)
-        }
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Downloads",
+            NotificationManager.IMPORTANCE_LOW
+        )
+        notificationManager.createNotificationChannel(channel)
     }
 
     private fun createForegroundInfo(
@@ -196,8 +194,14 @@ class DownloadWorker(
         var lastTotalBytes = 0L
 
         try {
-            // Set initial Foreground Notification
-            setForeground(createForegroundInfo(title, -1, lastDownloadedBytes, lastTotalBytes))
+            // Set initial Foreground Notification (safe on Android 12+ background retries)
+            try {
+                setForeground(createForegroundInfo(title, -1, lastDownloadedBytes, lastTotalBytes))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to promote worker to foreground: ${e.message}")
+            }
 
             // Ensure DB record exists with DOWNLOADING state
             val existing = db.downloadedVideoDao().getVideoByVideoId(videoId)
@@ -388,101 +392,108 @@ class DownloadWorker(
 
         val url = URL(streamUrl)
         val connection = url.openConnection() as HttpURLConnection
-        connection.connectTimeout = CONNECT_TIMEOUT_MS
-        connection.readTimeout = READ_TIMEOUT_MS
-        connection.setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip")
-
-        // 3. RESUME: If we have partial bytes, request Range
-        if (downloaded > 0L) {
-            connection.setRequestProperty("Range", "bytes=$downloaded-")
-        }
-
-        connection.connect()
-        val responseCode = connection.responseCode
-
-        val outputStream: FileOutputStream
-        val totalBytes: Long
-
-        if (responseCode == HttpURLConnection.HTTP_PARTIAL) { // 206
-            // Server supports Range resume! Append to existing partial file
-            val contentRange = connection.getHeaderField("Content-Range")
-            val fullLength = contentRange?.substringAfterLast("/")?.toLongOrNull()
-                ?: (downloaded + connection.contentLengthLong)
-            totalBytes = fullLength
-            outputStream = FileOutputStream(partialFile, true)
-        } else if (responseCode == HttpURLConnection.HTTP_OK) { // 200
-            // Server does NOT support resume or returned from 0: delete partial file and restart from 0
-            if (downloaded > 0L) {
-                partialFile.delete()
-                downloaded = 0L
-            }
-            totalBytes = connection.contentLengthLong.coerceAtLeast(1L)
-            outputStream = FileOutputStream(partialFile, false)
-        } else {
-            throw IOException("HTTP error $responseCode: ${connection.responseMessage}")
-        }
-
-        val inputStream = connection.inputStream
-        val buffer = ByteArray(8192)
-        var bytesRead: Int
-        var lastHeartbeat = 0L
-        var lastByteTime = System.currentTimeMillis()
-
         try {
-            while (true) {
-                if (isStopped) {
-                    throw CancellationException("Worker stopped by WorkManager")
-                }
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip")
 
-                bytesRead = inputStream.read(buffer)
-                if (bytesRead == -1) break
-
-                outputStream.write(buffer, 0, bytesRead)
-                downloaded += bytesRead
-                lastByteTime = System.currentTimeMillis()
-                onProgress(downloaded, totalBytes)
-
-                val now = System.currentTimeMillis()
-                // Throttled heartbeat & notification updates (every 500ms)
-                if (now - lastHeartbeat >= 500L) {
-                    lastHeartbeat = now
-                    val percent = if (totalBytes > 0) ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100) else 0
-
-                    // Write heartbeat to Room DB
-                    db.downloadedVideoDao().updateVideoProgressWithHeartbeat(
-                        videoId = videoId,
-                        state = "DOWNLOADING",
-                        progress = percent,
-                        bytesDownloaded = downloaded,
-                        totalBytes = totalBytes,
-                        lastUpdatedAt = now
-                    )
-
-                    DownloadProgressTracker.updateProgress(
-                        id = notificationId,
-                        title = title,
-                        progress = percent,
-                        downloadedBytes = downloaded,
-                        totalBytes = totalBytes,
-                        videoId = videoId,
-                        playlistId = playlistId,
-                        isAudioOnly = isAudioOnly,
-                        quality = quality
-                    )
-
-                    setForeground(createForegroundInfo(title, percent, downloaded, totalBytes))
-                }
-
-                // Timeout check: fail attempt if no bytes arrive for 30s
-                if (System.currentTimeMillis() - lastByteTime > STALL_TIMEOUT_MS) {
-                    throw SocketTimeoutException("No bytes arrived for 30 seconds")
-                }
+            // 3. RESUME: If we have partial bytes, request Range
+            if (downloaded > 0L) {
+                connection.setRequestProperty("Range", "bytes=$downloaded-")
             }
 
-            outputStream.flush()
+            connection.connect()
+            val responseCode = connection.responseCode
+
+            val appendMode: Boolean
+            val totalBytes: Long
+
+            if (responseCode == HttpURLConnection.HTTP_PARTIAL) { // 206
+                // Server supports Range resume! Append to existing partial file
+                val contentRange = connection.getHeaderField("Content-Range")
+                val fullLength = contentRange?.substringAfterLast("/")?.toLongOrNull()
+                    ?: (downloaded + connection.contentLengthLong)
+                totalBytes = fullLength
+                appendMode = true
+            } else if (responseCode == HttpURLConnection.HTTP_OK) { // 200
+                // Server does NOT support resume or returned from 0: delete partial file and restart from 0
+                if (downloaded > 0L) {
+                    partialFile.delete()
+                    downloaded = 0L
+                }
+                totalBytes = connection.contentLengthLong.coerceAtLeast(1L)
+                appendMode = false
+            } else {
+                throw IOException("HTTP error $responseCode: ${connection.responseMessage}")
+            }
+
+            val buffer = ByteArray(8192)
+            var bytesRead: Int
+            var lastHeartbeat = 0L
+            var lastByteTime = System.currentTimeMillis()
+
+            connection.inputStream.use { inputStream ->
+                FileOutputStream(partialFile, appendMode).use { outputStream ->
+                    while (true) {
+                        if (isStopped) {
+                            throw CancellationException("Worker stopped by WorkManager")
+                        }
+
+                        bytesRead = inputStream.read(buffer)
+                        if (bytesRead == -1) break
+
+                        outputStream.write(buffer, 0, bytesRead)
+                        downloaded += bytesRead
+                        lastByteTime = System.currentTimeMillis()
+                        onProgress(downloaded, totalBytes)
+
+                        val now = System.currentTimeMillis()
+                        // Throttled heartbeat & notification updates (every 500ms)
+                        if (now - lastHeartbeat >= 500L) {
+                            lastHeartbeat = now
+                            val percent = if (totalBytes > 0) ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100) else 0
+
+                            // Write heartbeat to Room DB
+                            db.downloadedVideoDao().updateVideoProgressWithHeartbeat(
+                                videoId = videoId,
+                                state = "DOWNLOADING",
+                                progress = percent,
+                                bytesDownloaded = downloaded,
+                                totalBytes = totalBytes,
+                                lastUpdatedAt = now
+                            )
+
+                            DownloadProgressTracker.updateProgress(
+                                id = notificationId,
+                                title = title,
+                                progress = percent,
+                                downloadedBytes = downloaded,
+                                totalBytes = totalBytes,
+                                videoId = videoId,
+                                playlistId = playlistId,
+                                isAudioOnly = isAudioOnly,
+                                quality = quality
+                            )
+
+                            try {
+                                setForeground(createForegroundInfo(title, percent, downloaded, totalBytes))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Unable to update worker foreground notification: ${e.message}")
+                            }
+                        }
+
+                        // Timeout check: fail attempt if no bytes arrive for 30s
+                        if (System.currentTimeMillis() - lastByteTime > STALL_TIMEOUT_MS) {
+                            throw SocketTimeoutException("No bytes arrived for 30 seconds")
+                        }
+                    }
+
+                    outputStream.flush()
+                }
+            }
         } finally {
-            try { outputStream.close() } catch (_: Exception) {}
-            try { inputStream.close() } catch (_: Exception) {}
             connection.disconnect()
         }
 
@@ -555,6 +566,12 @@ class DownloadWorker(
             .setAutoCancel(true)
             .build()
 
-        notificationManager.notify(notificationId, successNotification)
+        try {
+            notificationManager.notify(notificationId, successNotification)
+        } catch (e: SecurityException) {
+            Log.w("DownloadWorker", "Notification permission denied for completion id=$notificationId: ${e.message}")
+        } catch (e: RuntimeException) {
+            Log.w("DownloadWorker", "Failed to post completion notification id=$notificationId: ${e.message}")
+        }
     }
 }

@@ -81,6 +81,10 @@ fun ChannelInfoRow(
             .then(
                 if (isLink) {
                     Modifier.clickable {
+                        if (!com.videhub.ui.components.isSafeExternalUrl(text)) {
+                            Toast.makeText(context, "Unsupported link", Toast.LENGTH_SHORT).show()
+                            return@clickable
+                        }
                         try {
                             val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(text))
                             context.startActivity(intent)
@@ -213,7 +217,7 @@ fun ChannelScreen(
     val db = remember { AppDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
     val isOnline by remember { com.videhub.utils.NetworkUtils.getNetworkStatusFlow(context) }
-        .collectAsState(initial = com.videhub.utils.NetworkUtils.isNetworkAvailable(context))
+        .collectAsStateWithLifecycle(initialValue = com.videhub.utils.NetworkUtils.isNetworkAvailable(context))
 
     LaunchedEffect(Unit) {
         sharedViewModel.ensureSubscriptionsLoaded(context)
@@ -331,23 +335,24 @@ fun ChannelScreen(
             channelId.startsWith("@") -> "https://www.youtube.com/$channelId"
             else -> "https://www.youtube.com/channel/$channelId"
         }
-        if (isSameChannel && channelInfo != null && !isRefreshing) {
+        val existingInfo = channelInfo
+        if (isSameChannel && existingInfo != null && !isRefreshing) {
             isHeaderLoading = false
             // Always re-verify in background whether any live stream has ended
             launch(Dispatchers.IO) {
                 try {
-                    val freshLiveStreams = ExtractorHelper.getChannelLiveStreams(channelInfo!!.url.ifBlank { actualUrl })
+                    val freshLiveStreams = ExtractorHelper.getChannelLiveStreams(existingInfo.url.ifBlank { actualUrl })
                     val activeVerified = com.videhub.utils.ChannelLiveStatusManager.verifyAndSetChannelLiveStreams(
                         channelUrl = actualUrl,
-                        secondaryChannelUrl = channelInfo!!.url,
-                        channelName = channelInfo!!.name,
+                        secondaryChannelUrl = existingInfo.url,
+                        channelName = existingInfo.name,
                         streams = freshLiveStreams
                     )
                     if (activeVerified == null) {
                         com.videhub.utils.ChannelLiveStatusManager.unregisterLiveStream(
                             channelUrl = channelId,
-                            channelName = channelInfo!!.name,
-                            secondaryChannelUrl = channelInfo!!.url
+                            channelName = existingInfo.name,
+                            secondaryChannelUrl = existingInfo.url
                         )
                     }
                     withContext(Dispatchers.Main) {
@@ -356,6 +361,8 @@ fun ChannelScreen(
                         verifiedActiveLiveStream = activeVerified
                         hasVerifiedLiveStatus = true
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (_: Exception) {}
             }
             return@LaunchedEffect
@@ -450,11 +457,12 @@ fun ChannelScreen(
         }
         initialVideoLoadDone = true
         
+        val infoSnapshot = channelInfo ?: return@LaunchedEffect
         isVideoListLoading = true
         videoListError = null
         try {
             val videos = withContext(Dispatchers.IO) {
-                val source = ExtractorHelper.getChannelPagingSource(channelInfo!!)
+                val source = ExtractorHelper.getChannelPagingSource(infoSnapshot)
                 pagingSource = source
                 val raw = source?.loadInitial()?.filterIsInstance<StreamInfoItem>() ?: emptyList()
                 com.videhub.utils.ChannelLiveStatusManager.filterPlayableVideos(raw)
@@ -476,7 +484,8 @@ fun ChannelScreen(
     }
 
     LaunchedEffect(channelInfo, liveRetryTrigger) {
-        if (channelInfo != null) {
+        val infoSnapshot = channelInfo
+        if (infoSnapshot != null) {
             if ((hasLiveLoaded || channelLiveStreams.isNotEmpty()) && !isRefreshing) {
                 hasLiveLoaded = true
                 isLiveLoading = false
@@ -486,13 +495,13 @@ fun ChannelScreen(
             liveError = null
             try {
                 val streams = withContext(Dispatchers.IO) {
-                    ExtractorHelper.getChannelLiveStreams(channelInfo!!.url)
+                    ExtractorHelper.getChannelLiveStreams(infoSnapshot.url)
                 }
                 val activeVerified = withContext(Dispatchers.IO) {
                     com.videhub.utils.ChannelLiveStatusManager.verifyAndSetChannelLiveStreams(
                         channelUrl = channelId,
-                        secondaryChannelUrl = channelInfo!!.url,
-                        channelName = channelInfo!!.name,
+                        secondaryChannelUrl = infoSnapshot.url,
+                        channelName = infoSnapshot.name,
                         streams = streams
                     )
                 }
@@ -515,7 +524,8 @@ fun ChannelScreen(
     }
 
     LaunchedEffect(selectedTab, channelInfo, playlistRetryTrigger) {
-        if (selectedTab == 3 && channelInfo != null) {
+        val infoSnapshot = channelInfo
+        if (selectedTab == 3 && infoSnapshot != null) {
             if ((hasPlaylistsLoaded || channelPlaylists.isNotEmpty()) && !isRefreshing) {
                 hasPlaylistsLoaded = true
                 isPlaylistsLoading = false
@@ -525,7 +535,7 @@ fun ChannelScreen(
             playlistsError = null
             try {
                 val lists = withContext(Dispatchers.IO) {
-                    ExtractorHelper.getChannelPlaylists(channelInfo!!.url)
+                    ExtractorHelper.getChannelPlaylists(infoSnapshot.url)
                 }
                 channelPlaylists = lists
                 sharedViewModel.channelPlaylistsCache = lists
@@ -552,12 +562,16 @@ fun ChannelScreen(
                 val playableItems = com.videhub.utils.ChannelLiveStatusManager.filterPlayableVideos(items)
                 channelVideos = channelVideos + playableItems
                 sharedViewModel.channelVideosCache = channelVideos
-            } catch (e: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ChannelScreen", "Pagination failed: ${e.message}")
+            }
             isPaginating = false
         }
     }
 
-    val liveKeys by com.videhub.utils.ChannelLiveStatusManager.liveChannelKeys.collectAsState()
+    val liveKeys by com.videhub.utils.ChannelLiveStatusManager.liveChannelKeys.collectAsStateWithLifecycle()
     val topLiveStream = verifiedActiveLiveStream
 
     val endedLiveUrls = remember(channelLiveStreams, topLiveStream) {
@@ -646,7 +660,11 @@ fun ChannelScreen(
                                         type = "text/plain"
                                     }
                                     val shareIntent = android.content.Intent.createChooser(sendIntent, "Share channel")
-                                    context.startActivity(shareIntent)
+                                    try {
+                                        context.startActivity(shareIntent)
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "No app available to share", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             )
                             DropdownMenuItem(
@@ -708,8 +726,9 @@ fun ChannelScreen(
                             },
                             modifier = Modifier.fillParentMaxSize()
                         )
-                    } else if (channelInfo != null) {
-                        val info = channelInfo!!
+                    } else {
+                        val info = channelInfo
+                        if (info != null) {
                         val bannerUrl = try { info.banners.firstOrNull()?.url } catch (e: Exception) { null }
                         val avatarUrl = try { com.videhub.utils.AvatarHelper.getBestAvatarUrl(info.avatars) } catch (e: Exception) { null }
                         val subText = com.videhub.utils.FormatHelper.formatSubscriberCount(info.subscriberCount)
@@ -789,6 +808,7 @@ fun ChannelScreen(
                                 onAboutClick()
                             }
                         )
+                        }
                     }
                 }
 
@@ -868,7 +888,7 @@ fun ChannelScreen(
                                     ) {
                                         items(
                                             count = forYouVideos.size,
-                                            key = { idx -> "for_you_${forYouVideos[idx].url ?: idx}" }
+                                            key = { idx -> "for_you_${forYouVideos[idx].url ?: ""}_$idx" }
                                         ) { idx ->
                                             val video = forYouVideos[idx]
                                             ChannelForYouCard(
@@ -917,7 +937,7 @@ fun ChannelScreen(
                         val homeVideos = regularHomeVideos.drop(if (regularHomeVideos.size > 8) 4 else 0).take(10)
                         items(
                             count = homeVideos.size,
-                            key = { idx -> "home_vid_${homeVideos[idx].url ?: idx}" }
+                            key = { idx -> "home_vid_${homeVideos[idx].url ?: ""}_$idx" }
                         ) { idx ->
                             val video = homeVideos[idx]
                             com.videhub.ui.components.VideoRowItem(
@@ -1051,7 +1071,7 @@ fun ChannelScreen(
                     } else {
                         items(
                             count = channelLiveStreams.size,
-                            key = { index -> "live_${channelLiveStreams[index].url ?: index}" }
+                            key = { index -> "live_${channelLiveStreams[index].url ?: ""}_$index" }
                         ) { index ->
                             val stream = channelLiveStreams[index]
                             ChannelLiveStreamItem(

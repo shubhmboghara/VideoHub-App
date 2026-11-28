@@ -18,8 +18,9 @@ object QueueManager {
     private val _queue = MutableStateFlow<List<PlayQueueItem>>(emptyList())
     val queue: StateFlow<List<PlayQueueItem>> = _queue.asStateFlow()
 
+    @Synchronized
     fun setQueue(newQueue: List<PlayQueueItem>) {
-        _queue.value = newQueue
+        _queue.value = newQueue.distinctBy { it.id }
     }
 
     val skipToNextEvent = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -27,6 +28,7 @@ object QueueManager {
     private val _isShuffled = MutableStateFlow(false)
     val isShuffled: StateFlow<Boolean> = _isShuffled.asStateFlow()
 
+    @Synchronized
     fun shuffle() {
         val current = _queue.value
         if (current.isNotEmpty()) {
@@ -35,6 +37,7 @@ object QueueManager {
         }
     }
 
+    @Synchronized
     fun toggleShuffle() {
         val current = _queue.value
         if (current.isNotEmpty()) {
@@ -43,18 +46,20 @@ object QueueManager {
         }
     }
 
+    @Synchronized
     fun enqueue(item: PlayQueueItem): Boolean {
         val current = _queue.value
-        if (current.any { it.url == item.url }) {
+        if (current.any { it.url == item.url || it.id == item.id }) {
             return false
         }
         _queue.value = current + item
         return true
     }
 
+    @Synchronized
     fun playNext(item: PlayQueueItem) {
         val current = _queue.value.toMutableList()
-        current.removeAll { it.url == item.url }
+        current.removeAll { it.url == item.url || it.id == item.id }
         current.add(0, item)
         _queue.value = current
     }
@@ -72,35 +77,32 @@ object QueueManager {
         return _queue.value.firstOrNull()
     }
 
+    @Synchronized
     fun dequeue(): PlayQueueItem? {
         val current = _queue.value
-        if (current.isNotEmpty()) {
-            val item = current.first()
-            _queue.value = current.drop(1)
-            return item
-        }
-        return null
+        val item = current.firstOrNull() ?: return null
+        _queue.value = current.drop(1)
+        return item
     }
 
     @Synchronized
     fun getAndRemoveNext(): PlayQueueItem? {
         val current = _queue.value
-        if (current.isNotEmpty()) {
-            val item = current.first()
-            _queue.value = current.drop(1)
-            return item
-        }
-        return null
+        val item = current.firstOrNull() ?: return null
+        _queue.value = current.drop(1)
+        return item
     }
 
     fun getNextVideo(): PlayQueueItem? {
         return getAndRemoveNext()
     }
 
+    @Synchronized
     fun remove(item: PlayQueueItem) {
-        _queue.value = _queue.value.filter { it.url != item.url }
+        _queue.value = _queue.value.filter { it.url != item.url && it.id != item.id }
     }
 
+    @Synchronized
     fun clear() {
         _queue.value = emptyList()
     }
@@ -113,6 +115,7 @@ object QueueManager {
         return _queue.value.any { isLocal(it.url) }
     }
 
+    @Synchronized
     fun clearDownloadedItems() {
         _queue.value = _queue.value.filter { !isLocal(it.url) }
     }

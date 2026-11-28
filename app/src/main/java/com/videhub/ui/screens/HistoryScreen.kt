@@ -45,7 +45,7 @@ fun HistoryScreen(onVideoClick: (String, String, String) -> Unit) {
         if (history.isEmpty()) return
         val listToPlay = if (shuffle) history.shuffled() else history
         com.videhub.QueueManager.clear()
-        val first = listToPlay.first()
+        val first = listToPlay.firstOrNull() ?: return
         for (i in 1 until listToPlay.size) {
             val qItem = listToPlay[i]
             com.videhub.QueueManager.enqueue(
